@@ -172,6 +172,48 @@ class TransformationRuleControllerTest {
         }
     }
 
+    @Nested
+    @DisplayName("POST / — create custom rule")
+    class CreateCustomRuleTests {
+
+        @Test
+        @DisplayName("valid COMBINE request → 201 Created")
+        void createCustomCombine_returns201() throws Exception {
+            TransformationRule rule = ruleEntity(10L, TransformationRule.Operation.COMBINE,
+                    TransformationRule.RuleStatus.GENERATED);
+            rule.setSourcePath("firstName");
+            rule.setTargetPath("fullName");
+            rule.setSourcePaths("[\"firstName\",\"lastName\"]");
+            rule.setParameters("{\"separator\":\" \",\"order\":[\"firstName\",\"lastName\"]}");
+            when(ruleService.createCustomRule(any())).thenReturn(rule);
+
+            mockMvc.perform(post("/api/transformation-rules")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                {
+                                  "reportId": 5,
+                                  "sourceEndpointId": 1,
+                                  "targetEndpointId": 2,
+                                  "operation": "COMBINE",
+                                  "sourcePaths": ["firstName", "lastName"],
+                                  "targetPath": "fullName"
+                                }
+                                """))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.operation").value("COMBINE"))
+                    .andExpect(jsonPath("$.sourcePaths").value("[\"firstName\",\"lastName\"]"));
+        }
+
+        @Test
+        @DisplayName("missing reportId → 400 Bad Request")
+        void createCustom_missingReportId_returns400() throws Exception {
+            mockMvc.perform(post("/api/transformation-rules")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"sourceEndpointId\":1,\"targetEndpointId\":2,\"operation\":\"COMBINE\"}"))
+                    .andExpect(status().isBadRequest());
+        }
+    }
+
     // ══════════════════════════════════════════════════════════
     // GET /api/transformation-rules/report/{reportId}
     // ══════════════════════════════════════════════════════════

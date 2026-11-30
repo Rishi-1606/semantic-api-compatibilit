@@ -2,6 +2,7 @@ import { useState } from 'react';
 import ConfidenceBar from '../common/ConfidenceBar.jsx';
 import RuleStatusBadge from './RuleStatusBadge.jsx';
 import Modal from '../common/Modal.jsx';
+import { formatRuleMapping } from '../../utils/ruleFormat.js';
 
 /**
  * RuleRow
@@ -40,13 +41,15 @@ export default function RuleRow({ rule, onApprove, onReject }) {
   const fmtDate = (iso) =>
     iso ? new Date(iso).toLocaleString() : '—';
 
+  const { sourceLabel, targetLabel } = formatRuleMapping(rule);
+
   return (
     <>
       <tr className={`rule-row${isInvalid ? ' rule-row--invalid' : rule.ruleStatus === 'REJECTED' ? ' rule-row--rejected' : ''}`}>
         <td className="rule-td">
-          <code className="rule-path">{rule.sourcePath || '—'}</code>
-          <span className="rule-arrow"> ? </span>
-          <code className="rule-path">{rule.targetPath || '—'}</code>
+          <code className="rule-path">{sourceLabel}</code>
+          <span className="rule-arrow"> → </span>
+          <code className="rule-path">{targetLabel}</code>
         </td>
         <td className="rule-td rule-op">{rule.operation}</td>
         <td className="rule-td">
@@ -97,7 +100,7 @@ export default function RuleRow({ rule, onApprove, onReject }) {
         onConfirm={handleApprove}
         onCancel={() => setApproveOpen(false)}
       >
-        <p>Approve rule: <strong>{rule.sourcePath} ? {rule.targetPath}</strong>?</p>
+        <p>Approve rule: <strong>{sourceLabel} → {targetLabel}</strong>?</p>
         <p className="modal-op">Operation: {rule.operation}</p>
       </Modal>
 
@@ -111,7 +114,7 @@ export default function RuleRow({ rule, onApprove, onReject }) {
         onConfirm={handleReject}
         onCancel={() => setRejectOpen(false)}
       >
-        <p>Reject rule: <strong>{rule.sourcePath} ? {rule.targetPath}</strong>?</p>
+        <p>Reject rule: <strong>{sourceLabel} → {targetLabel}</strong>?</p>
         <p className="modal-op">This rule will not be executable by the gateway.</p>
       </Modal>
     </>

@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { listApis, getVersionsForApi, getEndpointsForVersion } from '../api/apis.js';
+import { listApis, getVersionsForApi } from '../api/apis.js';
 import { getRulesForReport } from '../api/rules.js';
 import { getReportsForVersion } from '../api/compatibility.js';
 import { testTransformation } from '../api/tester.js';
@@ -7,6 +7,7 @@ import PageHeader from '../components/layout/PageHeader.jsx';
 import JsonBlock from '../components/common/JsonBlock.jsx';
 import ErrorBanner from '../components/common/ErrorBanner.jsx';
 import EmptyState from '../components/common/EmptyState.jsx';
+import { formatRuleMapping, buildSampleInputForRule } from '../utils/ruleFormat.js';
 
 /**
  * TesterPage  /tester
@@ -47,12 +48,14 @@ export default function TesterPage() {
             rules.push(...ruleList);
           } catch { /* no rules */ }
         }));
-        // Deduplicate: keep only APPROVED rules, one per unique sourcePath+targetPath+operation
+        // Deduplicate: keep only APPROVED rules, one per unique mapping+operation
         // (highest confidence wins when there are duplicates across multiple reports)
         const approvedOnly = rules.filter(r => r.ruleStatus === 'APPROVED');
         const bestByKey = new Map();
         approvedOnly.forEach(r => {
-          const key = `${r.sourcePath}|${r.targetPath}|${r.operation}`;
+          const srcKey = r.sourcePaths || r.sourcePath;
+          const tgtKey = r.targetPaths || r.targetPath;
+          const key = `${srcKey}|${tgtKey}|${r.operation}`;
           const existing = bestByKey.get(key);
           if (!existing || r.confidence > existing.confidence) {
             bestByKey.set(key, r);
@@ -117,7 +120,7 @@ export default function TesterPage() {
               <option value="">— {loading ? 'Loading rules…' : 'Select a rule'} —</option>
               {allRules.map(r => (
                 <option key={r.id} value={r.id}>
-                  #{r.id} · {r.sourcePath} ? {r.targetPath} · {r.operation} [{r.ruleStatus}]
+                  #{r.id} · {formatRuleMapping(r).summary} · {r.operation} [{r.ruleStatus}]
                 </option>
               ))}
             </select>
@@ -125,6 +128,7 @@ export default function TesterPage() {
 
           {selectedRule && (
             <div className="rule-preview-info">
+              <span className="label">Mapping:</span> {formatRuleMapping(selectedRule).summary} &nbsp;
               <span className="label">Operation:</span> {selectedRule.operation} &nbsp;
               <span className="label">Confidence:</span> {Math.round(selectedRule.confidence * 100)}% &nbsp;
               <span className="label">Status:</span> {selectedRule.ruleStatus}
@@ -153,8 +157,18 @@ export default function TesterPage() {
               className="btn btn-primary"
               disabled={busy || !selectedId}
             >
-              {busy ? '? Running…' : '? Run Test'}
+              {busy ? 'Running…' : 'Run Test'}
             </button>
+            {selectedRule && (
+              <button
+                type="button"
+                id="load-sample-btn"
+                className="btn btn-secondary"
+                onClick={() => { setInputJson(buildSampleInputForRule(selectedRule)); setResult(null); }}
+              >
+                Load Sample Input
+              </button>
+            )}
           </div>
         </div>
 

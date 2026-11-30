@@ -1,6 +1,7 @@
 package com.semanticapi.transformation;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.semanticapi.dto.CreateTransformationRuleRequest;
 import com.semanticapi.dto.TransformationRuleGenerationResult;
 import com.semanticapi.dto.TransformationRuleResponse;
 import com.semanticapi.exception.ResourceNotFoundException;
@@ -345,6 +346,102 @@ class TransformationRuleServiceTest {
             List<String> errors = service.validateRule(rule, c);
             assertThat(errors).anyMatch(e -> e.contains("sourcePaths"));
         }
+
+        @Test
+        @DisplayName("multiple sources funneling to one target → auto-grouped COMBINE rule")
+        void combine_multipleSourcesToSingleTarget_generatesCombine() {
+            Endpoint srcEp = endpoint(1L, "POST", "/customer");
+            Endpoint tgtEp = endpoint(2L, "POST", "/customer");
+            SchemaField first = field(1L, srcEp, "firstName", "string");
+            SchemaField last  = field(2L, srcEp, "lastName", "string");
+            SchemaField full  = field(3L, tgtEp, "fullName", "string");
+
+            MatchCandidate c1 = candidate(1L, first, full, 0.83, MatchCandidate.ApprovalStatus.REQUIRES_REVIEW);
+            MatchCandidate c2 = candidate(2L, last,  full, 0.77, MatchCandidate.ApprovalStatus.REQUIRES_REVIEW);
+
+            CompatibilityReport report = report(5L, 10L);
+            stubForGeneration(report, List.of(c1, c2));
+
+            TransformationRuleGenerationResult result = service.generateRules(5L);
+
+            assertThat(result.getRulesGenerated()).isEqualTo(1);
+            TransformationRuleResponse rule = result.getRules().get(0);
+            assertThat(rule.getOperation()).isEqualTo("COMBINE");
+            assertThat(rule.getSourcePath()).isEqualTo("firstName");
+            assertThat(rule.getTargetPath()).isEqualTo("fullName");
+            assertThat(rule.getSourcePaths()).isEqualTo("[\"firstName\",\"lastName\"]");
+            assertThat(rule.getParameters()).contains("\"separator\":\" \"").contains("\"order\":[\"firstName\",\"lastName\"]");
+            assertThat(rule.getConfidence()).isEqualTo(0.77);
+        }
+
+        @Test
+        @DisplayName("holistic RENAME takes priority cleanly and leftover components COMBINE onto secondary target")
+        void combine_holisticRenamePlusComponentCombine_bothGenerated() {
+            Endpoint srcEp = endpoint(1L, "POST", "/employee");
+            Endpoint tgtEp = endpoint(2L, "POST", "/employee");
+            SchemaField name  = field(1L, srcEp, "name", "string");
+            SchemaField first = field(2L, srcEp, "firstName", "string");
+            SchemaField last  = field(3L, srcEp, "lastName", "string");
+            SchemaField full  = field(4L, tgtEp, "fullName", "string");
+            SchemaField disp  = field(5L, tgtEp, "displayName", "string");
+
+            List<MatchCandidate> candidates = List.of(
+                    candidate(1L, name,  full, 0.836, MatchCandidate.ApprovalStatus.REQUIRES_REVIEW),
+                    candidate(2L, first, full, 0.828, MatchCandidate.ApprovalStatus.REQUIRES_REVIEW),
+                    candidate(3L, last,  full, 0.765, MatchCandidate.ApprovalStatus.REQUIRES_REVIEW),
+                    candidate(4L, name,  disp, 0.748, MatchCandidate.ApprovalStatus.REQUIRES_REVIEW),
+                    candidate(5L, first, disp, 0.655, MatchCandidate.ApprovalStatus.REQUIRES_REVIEW),
+                    candidate(6L, last,  disp, 0.612, MatchCandidate.ApprovalStatus.REQUIRES_REVIEW)
+            );
+
+            CompatibilityReport report = report(5L, 10L);
+            stubForGeneration(report, candidates);
+
+            TransformationRuleGenerationResult result = service.generateRules(5L);
+
+            assertThat(result.getRulesGenerated()).isEqualTo(2);
+            assertThat(result.getRules()).anySatisfy(r -> {
+                assertThat(r.getOperation()).isEqualTo("RENAME");
+                assertThat(r.getSourcePath()).isEqualTo("name");
+                assertThat(r.getTargetPath()).isEqualTo("fullName");
+            });
+            assertThat(result.getRules()).anySatisfy(r -> {
+                assertThat(r.getOperation()).isEqualTo("COMBINE");
+                assertThat(r.getTargetPath()).isEqualTo("displayName");
+                assertThat(r.getSourcePaths()).isEqualTo("[\"firstName\",\"lastName\"]");
+            });
+        }
+
+        @Test
+        @DisplayName("createCustomRule builds validated COMBINE rule")
+        void combine_createCustomRule_succeeds() {
+            CompatibilityReport r = report(5L, 10L);
+            Endpoint srcEp = endpoint(1L, "POST", "/v1");
+            Endpoint tgtEp = endpoint(2L, "POST", "/v2");
+            when(reportRepository.findById(5L)).thenReturn(Optional.of(r));
+            when(endpointRepository.findById(1L)).thenReturn(Optional.of(srcEp));
+            when(endpointRepository.findById(2L)).thenReturn(Optional.of(tgtEp));
+            when(ruleRepository.save(any())).thenAnswer(inv -> {
+                TransformationRule saved = inv.getArgument(0);
+                setId(saved, 99L);
+                return saved;
+            });
+
+            CreateTransformationRuleRequest req = new CreateTransformationRuleRequest();
+            req.setReportId(5L);
+            req.setSourceEndpointId(1L);
+            req.setTargetEndpointId(2L);
+            req.setOperation("COMBINE");
+            req.setSourcePaths(List.of("firstName", "lastName"));
+            req.setTargetPath("displayName");
+            req.setSeparator(" ");
+
+            TransformationRule created = service.createCustomRule(req);
+            assertThat(created.getOperation()).isEqualTo(TransformationRule.Operation.COMBINE);
+            assertThat(created.getRuleStatus()).isEqualTo(TransformationRule.RuleStatus.GENERATED);
+            assertThat(created.getSourcePaths()).isEqualTo("[\"firstName\",\"lastName\"]");
+            assertThat(created.getTargetPath()).isEqualTo("displayName");
+        }
     }
 
     // ══════════════════════════════════════════════════════════
@@ -398,6 +495,63 @@ class TransformationRuleServiceTest {
 
             List<String> errors = service.validateRule(rule, c);
             assertThat(errors).anyMatch(e -> e.contains("targetPaths"));
+        }
+
+        @Test
+        @DisplayName("one source funneling into multiple targets → auto-grouped SPLIT rule")
+        void split_singleSourceToMultipleTargets_generatesSplit() {
+            Endpoint srcEp = endpoint(1L, "POST", "/employee");
+            Endpoint tgtEp = endpoint(2L, "POST", "/employee");
+            SchemaField home   = field(1L, srcEp, "homeAddress", "string");
+            SchemaField street = field(2L, tgtEp, "homeStreet", "string");
+            SchemaField city   = field(3L, tgtEp, "homeCity", "string");
+
+            MatchCandidate c1 = candidate(1L, home, street, 0.690, MatchCandidate.ApprovalStatus.REQUIRES_REVIEW);
+            MatchCandidate c2 = candidate(2L, home, city,   0.680, MatchCandidate.ApprovalStatus.REQUIRES_REVIEW);
+
+            CompatibilityReport report = report(5L, 10L);
+            stubForGeneration(report, List.of(c1, c2));
+
+            TransformationRuleGenerationResult result = service.generateRules(5L);
+
+            assertThat(result.getRulesGenerated()).isEqualTo(1);
+            TransformationRuleResponse rule = result.getRules().get(0);
+            assertThat(rule.getOperation()).isEqualTo("SPLIT");
+            assertThat(rule.getSourcePath()).isEqualTo("homeAddress");
+            assertThat(rule.getTargetPath()).isEqualTo("homeStreet");
+            assertThat(rule.getTargetPaths()).isEqualTo("[\"homeStreet\",\"homeCity\"]");
+            assertThat(rule.getParameters()).contains("\"separator\":\" \"").contains("\"targets\":[\"homeStreet\",\"homeCity\"]");
+            assertThat(rule.getConfidence()).isEqualTo(0.680);
+        }
+
+        @Test
+        @DisplayName("createCustomRule builds validated SPLIT rule")
+        void split_createCustomRule_succeeds() {
+            CompatibilityReport r = report(5L, 10L);
+            Endpoint srcEp = endpoint(1L, "POST", "/v1");
+            Endpoint tgtEp = endpoint(2L, "POST", "/v2");
+            when(reportRepository.findById(5L)).thenReturn(Optional.of(r));
+            when(endpointRepository.findById(1L)).thenReturn(Optional.of(srcEp));
+            when(endpointRepository.findById(2L)).thenReturn(Optional.of(tgtEp));
+            when(ruleRepository.save(any())).thenAnswer(inv -> {
+                TransformationRule saved = inv.getArgument(0);
+                setId(saved, 100L);
+                return saved;
+            });
+
+            CreateTransformationRuleRequest req = new CreateTransformationRuleRequest();
+            req.setReportId(5L);
+            req.setSourceEndpointId(1L);
+            req.setTargetEndpointId(2L);
+            req.setOperation("SPLIT");
+            req.setSourcePath("fullAddress");
+            req.setTargetPaths(List.of("street", "city"));
+            req.setSeparator(", ");
+
+            TransformationRule created = service.createCustomRule(req);
+            assertThat(created.getOperation()).isEqualTo(TransformationRule.Operation.SPLIT);
+            assertThat(created.getTargetPaths()).isEqualTo("[\"street\",\"city\"]");
+            assertThat(created.getParameters()).contains("\", \"");
         }
     }
 
@@ -583,6 +737,45 @@ class TransformationRuleServiceTest {
 
             List<String> errors = service.validateRule(rule, c);
             assertThat(errors).anyMatch(e -> e.toLowerCase().contains("enum"));
+        }
+
+        @Test
+        @DisplayName("Phase 4 enum:[...] format parses cleanly and same-path differing enums generate ENUM_MAPPING")
+        void enumMapping_phase4EnumTagFormat_samePath_generatesCleanMapping() {
+            Endpoint srcEp = endpoint(1L, "POST", "/employee");
+            Endpoint tgtEp = endpoint(2L, "POST", "/employee");
+            SchemaField src = field(1L, srcEp, "gender", "string", "enum:[male,female]");
+            SchemaField tgt = field(2L, tgtEp, "gender", "string", "Gender code enum:[M,F]");
+            MatchCandidate c = candidate(1L, src, tgt, 1.0, MatchCandidate.ApprovalStatus.AUTO_APPROVED);
+
+            CompatibilityReport report = report(5L, 10L);
+            stubForGeneration(report, List.of(c));
+
+            TransformationRuleGenerationResult result = service.generateRules(5L);
+
+            assertThat(result.getRulesGenerated()).isEqualTo(1);
+            assertThat(result.getSkippedNoOp()).isEqualTo(0);
+            TransformationRuleResponse rule = result.getRules().get(0);
+            assertThat(rule.getOperation()).isEqualTo("ENUM_MAPPING");
+            assertThat(rule.getParameters()).isEqualTo("{\"mappings\":{\"male\":\"M\",\"female\":\"F\"}}");
+        }
+
+        @Test
+        @DisplayName("same-path identical enums still skip as no-op")
+        void enumMapping_identicalEnumsSamePath_skippedAsNoOp() {
+            Endpoint srcEp = endpoint(1L, "POST", "/employee");
+            Endpoint tgtEp = endpoint(2L, "POST", "/employee");
+            SchemaField src = field(1L, srcEp, "gender", "string", "enum:[M,F]");
+            SchemaField tgt = field(2L, tgtEp, "gender", "string", "enum:[M,F]");
+            MatchCandidate c = candidate(1L, src, tgt, 1.0, MatchCandidate.ApprovalStatus.AUTO_APPROVED);
+
+            CompatibilityReport report = report(5L, 10L);
+            stubForGeneration(report, List.of(c));
+
+            TransformationRuleGenerationResult result = service.generateRules(5L);
+
+            assertThat(result.getRulesGenerated()).isEqualTo(0);
+            assertThat(result.getSkippedNoOp()).isEqualTo(1);
         }
     }
 

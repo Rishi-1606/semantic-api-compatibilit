@@ -125,6 +125,41 @@ describe('Integration: Run compatibility analysis and display report', () => {
     unmount();
   });
 
+  it('surfaces Phase 6 errorMessage and skips Phase 7 when matching fails', async () => {
+    compatApi.runSemanticAnalysis.mockResolvedValue({
+      ...MOCK_SESSION,
+      status: 'FAILED',
+      errorMessage: 'NLP results not found. Run schema analysis (Phase 4) and NLP analysis (Phase 5) first.',
+    });
+    const { default: AnalysisPage } = await import('../pages/AnalysisPage.jsx');
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/analysis']}>
+        <Routes>
+          <Route path="/analysis" element={<AnalysisPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(apisApi.listApis).toHaveBeenCalledOnce());
+    const toggle = await screen.findByRole('button', { name: /New Analysis/i });
+    await act(async () => { fireEvent.click(toggle); });
+
+    const srcSelect = await screen.findByLabelText(/Source Version/i);
+    const tgtSelect = await screen.findByLabelText(/Target Version/i);
+    await act(async () => {
+      fireEvent.change(srcSelect, { target: { value: '10' } });
+      fireEvent.change(tgtSelect, { target: { value: '11' } });
+    });
+
+    const runBtn = document.getElementById('run-analysis-btn');
+    await act(async () => { fireEvent.click(runBtn); });
+
+    await waitFor(() => expect(screen.getByText(/NLP results not found/i)).toBeInTheDocument());
+    expect(compatApi.runCompatibilityReport).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
   it('ReportDetailPage renders version names, status, and explanation from the report', async () => {
     compatApi.getReport.mockResolvedValue(MOCK_REPORT);
     compatApi.getMatchSession.mockResolvedValue(MOCK_SESSION);
@@ -162,6 +197,7 @@ describe('Integration: Approve a rule and update its UI status', () => {
     apisApi.listApis.mockResolvedValue(MOCK_APIS);
     apisApi.getVersionsForApi.mockResolvedValue(MOCK_VERSIONS);
     compatApi.getReportsForVersion.mockResolvedValue([MOCK_REPORT]);
+    compatApi.getReport.mockResolvedValue(MOCK_REPORT);
     rulesApi.getRulesForReport.mockResolvedValue([MOCK_RULE_GENERATED]);
     rulesApi.approveRule.mockResolvedValue(MOCK_RULE_APPROVED);
     rulesApi.autoApproveForReport.mockResolvedValue({
@@ -217,5 +253,37 @@ describe('Integration: Approve a rule and update its UI status', () => {
 
     // GENERATED badge is gone
     expect(screen.queryByText('GENERATED')).not.toBeInTheDocument();
+  });
+
+  it('renders COMBINE and SPLIT multi-path mappings clearly on RulesPage', async () => {
+    rulesApi.getRulesForReport.mockResolvedValue([
+      {
+        ...MOCK_RULE_GENERATED,
+        id: 21,
+        operation: 'COMBINE',
+        sourcePath: 'firstName',
+        sourcePaths: '["firstName","lastName"]',
+        targetPath: 'displayName',
+      },
+      {
+        ...MOCK_RULE_GENERATED,
+        id: 22,
+        operation: 'SPLIT',
+        sourcePath: 'homeAddress',
+        targetPath: 'homeStreet',
+        targetPaths: '["homeStreet","homeCity"]',
+      },
+    ]);
+    const { default: RulesPage } = await import('../pages/RulesPage.jsx');
+    render(
+      <MemoryRouter initialEntries={['/rules?reportId=55']}>
+        <Routes>
+          <Route path="/rules" element={<RulesPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(screen.getByText('firstName + lastName')).toBeInTheDocument());
+    expect(screen.getByText('homeStreet + homeCity')).toBeInTheDocument();
   });
 });

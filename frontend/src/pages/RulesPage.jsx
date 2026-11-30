@@ -1,10 +1,11 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { listApis, getVersionsForApi } from '../api/apis.js';
-import { getReportsForVersion } from '../api/compatibility.js';
+import { getReportsForVersion, getReport } from '../api/compatibility.js';
 import { getRulesForReport, approveRule, rejectRule, autoApproveForReport } from '../api/rules.js';
 import PageHeader from '../components/layout/PageHeader.jsx';
 import RuleRow from '../components/rules/RuleRow.jsx';
+import CreateRuleForm from '../components/rules/CreateRuleForm.jsx';
 import EmptyState from '../components/common/EmptyState.jsx';
 import ErrorBanner from '../components/common/ErrorBanner.jsx';
 
@@ -25,6 +26,8 @@ export default function RulesPage() {
   const [error,        setError]        = useState(null);
   const [autoBusy,     setAutoBusy]     = useState(false);
   const [autoResult,   setAutoResult]   = useState(null);
+  const [showCreate,   setShowCreate]   = useState(false);
+  const [endpointPairs, setEndpointPairs] = useState([]);
 
   // -- Load all reports for the selector ------------------------
 
@@ -52,14 +55,37 @@ export default function RulesPage() {
 
   // -- Load rules for selected report ---------------------------
 
+  const derivePairsFromRules = (ruleList) => {
+    const map = new Map();
+    (ruleList || []).forEach(r => {
+      const k = `${r.sourceEndpointId}:${r.targetEndpointId}`;
+      if (!map.has(k) && r.sourceEndpointId && r.targetEndpointId) {
+        map.set(k, {
+          sourceEndpointId: r.sourceEndpointId,
+          targetEndpointId: r.targetEndpointId,
+          sourceEndpointPath: r.sourceEndpointPath || `#${r.sourceEndpointId}`,
+          targetEndpointPath: r.targetEndpointPath || `#${r.targetEndpointId}`,
+        });
+      }
+    });
+    return [...map.values()];
+  };
+
   const loadRules = useCallback(async (id) => {
     if (!id) return;
     setLoading(true);
     setError(null);
     setAutoResult(null);
     try {
-      const data = await getRulesForReport(Number(id));
+      const [data, reportDetail] = await Promise.all([
+        getRulesForReport(Number(id)),
+        Promise.resolve(getReport(Number(id))).catch(() => null),
+      ]);
       setRules(data);
+      const eps = reportDetail?.endpointResults?.length
+        ? reportDetail.endpointResults
+        : derivePairsFromRules(data);
+      setEndpointPairs(eps);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -154,15 +180,41 @@ export default function RulesPage() {
                 </span>
               ))}
             </div>
-            <button
-              id="auto-approve-btn"
-              className="btn btn-primary"
-              onClick={handleAutoApprove}
-              disabled={autoBusy || !selectedId || rules.length === 0}
-            >
-              {autoBusy ? '? Approving…' : '? Auto-Approve Eligible'}
-            </button>
+            <div className="form-actions">
+              {endpointPairs.length > 0 && (
+                <button
+                  id="create-custom-rule-toggle"
+                  className="btn btn-secondary"
+                  onClick={() => setShowCreate(s => !s)}
+                >
+                  {showCreate ? 'Cancel' : '+ Custom Rule'}
+                </button>
+              )}
+              <button
+                id="auto-approve-btn"
+                className="btn btn-primary"
+                onClick={handleAutoApprove}
+                disabled={autoBusy || !selectedId || rules.length === 0}
+              >
+                {autoBusy ? 'Approving…' : 'Auto-Approve Eligible'}
+              </button>
+            </div>
           </div>
+
+          {showCreate && (
+            <div className="section">
+              <CreateRuleForm
+                key={selectedId}
+                reportId={selectedId}
+                endpointPairs={endpointPairs}
+                onSuccess={(created) => {
+                  setRules(prev => [created, ...prev]);
+                  setShowCreate(false);
+                }}
+                onCancel={() => setShowCreate(false)}
+              />
+            </div>
+          )}
 
           {autoResult && (
             <div className="gen-summary">

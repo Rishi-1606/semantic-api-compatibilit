@@ -76,6 +76,20 @@ public class TransformationRuleController {
     }
 
     /**
+     * POST /api/transformation-rules
+     *
+     * <p>Create a custom transformation rule (including multi-field COMBINE or SPLIT)
+     * linked to a compatibility report. Validates safety invariants and starts in
+     * GENERATED status requiring explicit Phase 9 approval before execution.
+     */
+    @PostMapping
+    @ResponseStatus(HttpStatus.CREATED)
+    public TransformationRuleResponse createCustomRule(
+            @Valid @RequestBody CreateTransformationRuleRequest request) {
+        return TransformationRuleResponse.from(ruleService.createCustomRule(request));
+    }
+
+    /**
      * GET /api/transformation-rules/report/{reportId}
      *
      * <p>List all transformation rules for a compatibility report, ordered by

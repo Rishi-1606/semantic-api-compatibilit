@@ -1,6 +1,8 @@
 package com.semanticapi.service;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.semanticapi.dto.CreateTransformationRuleRequest;
 import com.semanticapi.dto.TransformationRuleGenerationResult;
 import com.semanticapi.dto.TransformationRuleResponse;
 import com.semanticapi.exception.ResourceNotFoundException;
@@ -64,6 +66,13 @@ import java.util.stream.Collectors;
 public class TransformationRuleService {
 
     private static final Logger log = LoggerFactory.getLogger(TransformationRuleService.class);
+
+    // Maximum confidence spread between components in a COMBINE or SPLIT group.
+    private static final double GROUPING_CONFIDENCE_BAND = 0.15;
+
+    private static final Set<String> STRING_COMBINE_SPLIT_TYPES = Set.of(
+            "string", "str", "text", "varchar", "char"
+    );
 
     // Safe type-conversion pairs: from → set of safe target types.
     // Only these conversions may produce TYPE_CONVERSION rules.
@@ -143,7 +152,8 @@ public class TransformationRuleService {
         int rulesInvalid         = 0;
         int rulesAutoApproved    = 0;
 
-        List<TransformationRule> savedRules = new ArrayList<>();
+        // Partition accepted candidates by (srcEndpointId:tgtEndpointId:schemaType)
+        Map<String, List<CandidateProposal>> partitions = new LinkedHashMap<>();
 
         for (MatchCandidate candidate : allCandidates) {
             MatchCandidate.ApprovalStatus status = candidate.getApprovalStatus();
@@ -160,62 +170,74 @@ public class TransformationRuleService {
                 continue;
             }
             if (status == MatchCandidate.ApprovalStatus.PENDING) {
-                // PENDING means Phase 6 hasn't classified it yet — skip safely
                 log.debug("  skipping candidate {} — PENDING (Phase 6 not complete)", candidate.getId());
                 continue;
             }
 
-            // ── Check for no-op (identical path AND identical type) ─
-            String srcPath  = normalizeNull(candidate.getSourcePath());
-            String tgtPath  = normalizeNull(candidate.getTargetPath());
-            String srcType  = normalizeNull(candidate.getSourceField().getFieldType());
-            String tgtType  = normalizeNull(candidate.getTargetField().getFieldType());
+            SchemaField srcField = candidate.getSourceField();
+            SchemaField tgtField = candidate.getTargetField();
 
-            if (srcPath.equals(tgtPath) && typesMatch(srcType, tgtType)) {
+            // Skip cross-boundary REQUEST ↔ RESPONSE pairs when both schema types are known
+            String srcSchemaType = srcField.getSchemaType();
+            String tgtSchemaType = tgtField.getSchemaType();
+            if (srcSchemaType != null && tgtSchemaType != null
+                    && !srcSchemaType.equalsIgnoreCase(tgtSchemaType)) {
+                continue;
+            }
+
+            // ── Check for no-op (identical path AND identical type) ─
+            String srcPath = normalizeNull(candidate.getSourcePath());
+            String tgtPath = normalizeNull(candidate.getTargetPath());
+            String srcType = normalizeNull(srcField.getFieldType());
+            String tgtType = normalizeNull(tgtField.getFieldType());
+
+            if (srcPath.equals(tgtPath) && typesMatch(srcType, tgtType)
+                    && !hasDifferingEnumMapping(srcField, tgtField)) {
                 skippedNoOp++;
                 log.debug("  skipping candidate {} — no-op (identical path '{}' and type '{}')",
                         candidate.getId(), srcPath, srcType);
                 continue;
             }
 
-            // ── Determine operation ──────────────────────────────
             TransformationRule.Operation operation = determineOperation(
-                    srcPath, tgtPath, srcType, tgtType,
-                    candidate.getSourceField(), candidate.getTargetField());
+                    srcPath, tgtPath, srcType, tgtType, srcField, tgtField);
 
-            // ── Build the rule ────────────────────────────────────
             TransformationRule rule = buildRule(report, candidate, operation,
                     srcPath, tgtPath, srcType, tgtType);
 
-            // ── Validate ──────────────────────────────────────────
-            List<String> errors = validateRule(rule, candidate);
+            String schemaGroup = srcSchemaType != null ? srcSchemaType.toUpperCase() : "DEFAULT";
+            String partKey = srcField.getEndpoint().getId() + ":" + tgtField.getEndpoint().getId() + ":" + schemaGroup;
+            String srcKey = srcField.getId() != null ? String.valueOf(srcField.getId()) : "P:" + srcPath;
+            String tgtKey = tgtField.getId() != null ? String.valueOf(tgtField.getId()) : "P:" + tgtPath;
+
+            partitions.computeIfAbsent(partKey, k -> new ArrayList<>())
+                    .add(new CandidateProposal(candidate, operation, rule, srcKey, tgtKey));
+        }
+
+        // ── Resolve each partition (1-to-1, COMBINE, SPLIT, INVALID) ─
+        List<TransformationRule> candidateRules = new ArrayList<>();
+        for (List<CandidateProposal> group : partitions.values()) {
+            resolvePartitionProposals(report, group, candidateRules);
+        }
+
+        // ── Validate + apply prior-approval cache ───────────────────
+        List<TransformationRule> savedRules = new ArrayList<>(candidateRules.size());
+        for (TransformationRule rule : candidateRules) {
+            List<String> errors = validateRule(rule, rule.getMatchCandidate());
             if (!errors.isEmpty()) {
                 rule.setRuleStatus(TransformationRule.RuleStatus.INVALID);
                 rule.setValidationErrors(String.join("; ", errors));
                 rulesInvalid++;
-                log.warn("  candidate {} produced INVALID rule: {}", candidate.getId(), errors);
+                log.warn("  rule ({} {} → {}) marked INVALID: {}",
+                        rule.getOperation(), rule.getSourcePath(), rule.getTargetPath(), errors);
+            } else if (applyPriorApprovalIfMatches(rule, reportId)) {
+                rulesAutoApproved++;
             } else {
-                // ── Auto-approve if identical rule was previously approved ──
-                List<TransformationRule> prior = ruleRepository.findPreviouslyApproved(
-                        srcPath, tgtPath, operation, reportId);
-                if (!prior.isEmpty()) {
-                    TransformationRule prev = prior.get(0);
-                    rule.setRuleStatus(TransformationRule.RuleStatus.APPROVED);
-                    rule.setApprovedAt(java.time.Instant.now());
-                    rule.setApprovalNote(String.format(
-                            "Auto-approved: matches previously approved rule #%d (report #%d)",
-                            prev.getId(), prev.getReport().getId()));
-                    rulesAutoApproved++;
-                    log.info("  candidate {} → auto-approved (matches rule #{} from report #{})",
-                            candidate.getId(), prev.getId(), prev.getReport().getId());
-                } else {
-                    rule.setRuleStatus(TransformationRule.RuleStatus.GENERATED);
-                    rulesGenerated++;
-                    log.debug("  candidate {} → {} rule: {} → {}",
-                            candidate.getId(), operation, srcPath, tgtPath);
-                }
+                rule.setRuleStatus(TransformationRule.RuleStatus.GENERATED);
+                rulesGenerated++;
+                log.debug("  generated {} rule: {} → {}",
+                        rule.getOperation(), rule.getSourcePath(), rule.getTargetPath());
             }
-
             savedRules.add(rule);
         }
 
@@ -240,6 +262,111 @@ public class TransformationRuleService {
         result.setRules(persistedRules.stream().map(TransformationRuleResponse::from).toList());
 
         return result;
+    }
+
+    /**
+     * Create a custom transformation rule manually (supports COMBINE, SPLIT, or any operation).
+     * Custom rules undergo Phase 8 safety validation and start in GENERATED status so
+     * explicit Phase 9 approval is still enforced before execution.
+     */
+    @Transactional
+    public TransformationRule createCustomRule(CreateTransformationRuleRequest request) {
+        CompatibilityReport report = reportRepository.findById(request.getReportId())
+                .orElseThrow(() -> new ResourceNotFoundException("CompatibilityReport", request.getReportId()));
+        Endpoint srcEp = endpointRepository.findById(request.getSourceEndpointId())
+                .orElseThrow(() -> new ResourceNotFoundException("Endpoint", request.getSourceEndpointId()));
+        Endpoint tgtEp = endpointRepository.findById(request.getTargetEndpointId())
+                .orElseThrow(() -> new ResourceNotFoundException("Endpoint", request.getTargetEndpointId()));
+
+        TransformationRule.Operation operation;
+        try {
+            operation = TransformationRule.Operation.valueOf(request.getOperation().trim().toUpperCase());
+        } catch (Exception e) {
+            throw new IllegalArgumentException(
+                    "Invalid operation '" + request.getOperation() + "'. Valid: RENAME, MOVE, FLATTEN, COMBINE, SPLIT, TYPE_CONVERSION, ENUM_MAPPING");
+        }
+
+        String srcType = isBlank(request.getSourceType()) ? "string" : request.getSourceType().trim().toLowerCase();
+        String tgtType = isBlank(request.getTargetType()) ? "string" : request.getTargetType().trim().toLowerCase();
+        String separator = request.getSeparator() != null ? request.getSeparator() : " ";
+
+        TransformationRule rule = new TransformationRule();
+        rule.setReport(report);
+        rule.setSourceEndpoint(srcEp);
+        rule.setTargetEndpoint(tgtEp);
+        rule.setSourceEndpointPath(srcEp.getHttpMethod() + " " + srcEp.getPath());
+        rule.setTargetEndpointPath(tgtEp.getHttpMethod() + " " + tgtEp.getPath());
+        rule.setOperation(operation);
+        rule.setSourceType(srcType);
+        rule.setTargetType(tgtType);
+        rule.setConfidence(1.0);
+        rule.setCandidateStatus(MatchCandidate.ApprovalStatus.REQUIRES_REVIEW.name());
+        rule.setRuleStatus(TransformationRule.RuleStatus.GENERATED);
+
+        try {
+            switch (operation) {
+                case COMBINE -> {
+                    List<String> srcs = cleanPathList(request.getSourcePaths());
+                    if (srcs.size() < 2) {
+                        throw new IllegalArgumentException("COMBINE requires at least 2 sourcePaths");
+                    }
+                    rule.setSourcePath(srcs.get(0));
+                    rule.setSourcePaths(objectMapper.writeValueAsString(srcs));
+                    rule.setTargetPath(normalizeNull(request.getTargetPath()));
+                    Map<String, Object> params = new LinkedHashMap<>();
+                    params.put("separator", separator);
+                    params.put("order", srcs);
+                    rule.setParameters(objectMapper.writeValueAsString(params));
+                }
+                case SPLIT -> {
+                    List<String> tgts = cleanPathList(request.getTargetPaths());
+                    if (tgts.size() < 2) {
+                        throw new IllegalArgumentException("SPLIT requires at least 2 targetPaths");
+                    }
+                    rule.setSourcePath(normalizeNull(request.getSourcePath()));
+                    rule.setTargetPath(tgts.get(0));
+                    rule.setTargetPaths(objectMapper.writeValueAsString(tgts));
+                    Map<String, Object> params = new LinkedHashMap<>();
+                    params.put("separator", separator);
+                    params.put("targets", tgts);
+                    rule.setParameters(objectMapper.writeValueAsString(params));
+                }
+                case TYPE_CONVERSION -> {
+                    rule.setSourcePath(normalizeNull(request.getSourcePath()));
+                    rule.setTargetPath(normalizeNull(request.getTargetPath()));
+                    Map<String, Object> params = new LinkedHashMap<>();
+                    params.put("from", srcType);
+                    params.put("to", tgtType);
+                    rule.setParameters(objectMapper.writeValueAsString(params));
+                }
+                case ENUM_MAPPING -> {
+                    rule.setSourcePath(normalizeNull(request.getSourcePath()));
+                    rule.setTargetPath(normalizeNull(request.getTargetPath()));
+                    Map<String, Object> params = new LinkedHashMap<>();
+                    params.put("mappings", request.getEnumMappings() != null ? request.getEnumMappings() : Map.of());
+                    rule.setParameters(objectMapper.writeValueAsString(params));
+                }
+                default -> {
+                    rule.setSourcePath(normalizeNull(request.getSourcePath()));
+                    rule.setTargetPath(normalizeNull(request.getTargetPath()));
+                    rule.setParameters("{}");
+                }
+            }
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Failed to serialize rule configuration: " + e.getMessage());
+        }
+
+        List<String> errors = validateRule(rule, null);
+        if (!errors.isEmpty()) {
+            throw new IllegalArgumentException("Custom rule validation failed: " + String.join("; ", errors));
+        }
+
+        TransformationRule saved = ruleRepository.save(rule);
+        log.info("Phase 8: created custom {} rule #{} for report {} ({} → {})",
+                operation, saved.getId(), report.getId(), saved.getSourcePath(), saved.getTargetPath());
+        return saved;
     }
 
     /** Retrieve a single rule by ID. */
@@ -609,16 +736,10 @@ public class TransformationRuleService {
                 }
             }
             case COMBINE -> {
-                // COMBINE requires sourcePaths to be present
-                if (isBlank(rule.getSourcePaths())) {
-                    errors.add("COMBINE rule requires sourcePaths but they are missing");
-                }
+                validateMultiPaths(rule.getSourcePaths(), "COMBINE rule requires sourcePaths (at least 2 paths)", errors);
             }
             case SPLIT -> {
-                // SPLIT requires targetPaths to be present
-                if (isBlank(rule.getTargetPaths())) {
-                    errors.add("SPLIT rule requires targetPaths but they are missing");
-                }
+                validateMultiPaths(rule.getTargetPaths(), "SPLIT rule requires targetPaths (at least 2 paths)", errors);
             }
             default -> { /* RENAME, MOVE, FLATTEN: no extra validation */ }
         }
@@ -643,11 +764,16 @@ public class TransformationRuleService {
     public boolean hasEnumValues(SchemaField field) {
         String desc = field.getDescription();
         if (desc == null || desc.isBlank()) return false;
-        // Enum values stored as comma-separated: "male,female" or "M,F"
-        // or in bracket notation: "[male, female]"
         String trimmed = desc.trim();
+
+        // Phase 4 stores enum metadata as "enum:[val1,val2]" (optionally preceded by description)
+        String enumBody = extractBracketedEnumBody(trimmed);
+        if (enumBody != null) {
+            return !parseCommaSeparatedTokens(enumBody).isEmpty();
+        }
+
+        // Direct bracketed format: "[male, female]"
         if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-            // JSON-array-like notation from schema parser
             return trimmed.length() > 2;
         }
         // Comma-separated single-token list
@@ -689,14 +815,39 @@ public class TransformationRuleService {
         return mapping;
     }
 
+    private boolean hasDifferingEnumMapping(SchemaField srcField, SchemaField tgtField) {
+        if (srcField == null || tgtField == null) return false;
+        if (!hasEnumValues(srcField) || !hasEnumValues(tgtField)) return false;
+        Map<String, String> mapping = buildEnumMapping(srcField, tgtField);
+        if (mapping.isEmpty()) return false;
+        return mapping.entrySet().stream().anyMatch(e -> !e.getKey().equals(e.getValue()));
+    }
+
+    private String extractBracketedEnumBody(String description) {
+        int idx = description.indexOf("enum:[");
+        if (idx < 0) return null;
+        int start = idx + "enum:[".length();
+        int end = description.indexOf(']', start);
+        if (end < 0) return null;
+        return description.substring(start, end);
+    }
+
     private List<String> parseEnumValues(String description) {
         if (description == null || description.isBlank()) return Collections.emptyList();
         String trimmed = description.trim();
+        String enumBody = extractBracketedEnumBody(trimmed);
+        if (enumBody != null) {
+            return parseCommaSeparatedTokens(enumBody);
+        }
         // Handle JSON-array notation: ["male", "female"] or [male, female]
         if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
             trimmed = trimmed.substring(1, trimmed.length() - 1);
         }
-        return Arrays.stream(trimmed.split(","))
+        return parseCommaSeparatedTokens(trimmed);
+    }
+
+    private List<String> parseCommaSeparatedTokens(String text) {
+        return Arrays.stream(text.split(","))
                 .map(String::trim)
                 .map(s -> s.replaceAll("^\"|\"$", "")) // strip surrounding quotes
                 .filter(s -> !s.isEmpty())
@@ -746,5 +897,328 @@ public class TransformationRuleService {
 
     private boolean isBlank(String s) {
         return s == null || s.isBlank();
+    }
+
+    // ══════════════════════════════════════════════════════════
+    // Multi-field grouping (COMBINE / SPLIT) helpers
+    // ══════════════════════════════════════════════════════════
+
+    private record CandidateProposal(
+            MatchCandidate candidate,
+            TransformationRule.Operation operation,
+            TransformationRule rule,
+            String srcKey,
+            String tgtKey
+    ) {}
+
+    private void resolvePartitionProposals(
+            CompatibilityReport report,
+            List<CandidateProposal> group,
+            List<TransformationRule> outRules) {
+
+        // Deduplicate by (srcKey, tgtKey), keeping highest confidence
+        Map<String, CandidateProposal> deduped = new LinkedHashMap<>();
+        for (CandidateProposal p : group) {
+            String pairKey = p.srcKey() + "→" + p.tgtKey();
+            CandidateProposal existing = deduped.get(pairKey);
+            if (existing == null || p.candidate().getConfidence() > existing.candidate().getConfidence()) {
+                deduped.put(pairKey, p);
+            }
+        }
+
+        List<CandidateProposal> validNonRename = new ArrayList<>();
+        List<CandidateProposal> validNonStringRename = new ArrayList<>();
+        List<CandidateProposal> renamePool = new ArrayList<>();
+
+        Map<String, Double> bestNonRenameBySrc = new HashMap<>();
+        Map<String, Double> bestNonRenameByTgt = new HashMap<>();
+
+        for (CandidateProposal p : deduped.values()) {
+            List<String> errors = validateRule(p.rule(), p.candidate());
+            if (!errors.isEmpty()) {
+                outRules.add(p.rule()); // preserved for INVALID classification downstream
+                continue;
+            }
+            double conf = p.candidate().getConfidence();
+            if (p.operation() != TransformationRule.Operation.RENAME) {
+                validNonRename.add(p);
+                bestNonRenameBySrc.merge(p.srcKey(), conf, Math::max);
+                bestNonRenameByTgt.merge(p.tgtKey(), conf, Math::max);
+            } else if (isCombineSplitType(p.rule().getSourceType())
+                    && isCombineSplitType(p.rule().getTargetType())) {
+                renamePool.add(p);
+            } else {
+                validNonStringRename.add(p);
+            }
+        }
+
+        // Emit valid non-RENAME and non-string RENAME rules directly
+        for (CandidateProposal p : validNonRename) {
+            outRules.add(p.rule());
+        }
+        for (CandidateProposal p : validNonStringRename) {
+            outRules.add(p.rule());
+        }
+
+        // Exclude fields from COMBINE/SPLIT when already explained by a stronger or equal non-RENAME op
+        Map<String, Double> bestRenameBySrc = new HashMap<>();
+        Map<String, Double> bestRenameByTgt = new HashMap<>();
+        for (CandidateProposal p : renamePool) {
+            double conf = p.candidate().getConfidence();
+            bestRenameBySrc.merge(p.srcKey(), conf, Math::max);
+            bestRenameByTgt.merge(p.tgtKey(), conf, Math::max);
+        }
+
+        renamePool.removeIf(p -> {
+            double srcNonRename = bestNonRenameBySrc.getOrDefault(p.srcKey(), -1.0);
+            double tgtNonRename = bestNonRenameByTgt.getOrDefault(p.tgtKey(), -1.0);
+            double srcBestRename = bestRenameBySrc.getOrDefault(p.srcKey(), 0.0);
+            double tgtBestRename = bestRenameByTgt.getOrDefault(p.tgtKey(), 0.0);
+            return srcNonRename >= srcBestRename || tgtNonRename >= tgtBestRename;
+        });
+
+        // Resolve remaining string-RENAME pool into 1-to-1 RENAME, COMBINE (N→1), or SPLIT (1→N)
+        renamePool.sort(Comparator
+                .comparingDouble((CandidateProposal p) -> p.candidate().getConfidence()).reversed()
+                .thenComparing(CandidateProposal::srcKey)
+                .thenComparing(CandidateProposal::tgtKey));
+
+        while (!renamePool.isEmpty()) {
+            CandidateProposal top = renamePool.get(0);
+            String topSrc = top.srcKey();
+            String topTgt = top.tgtKey();
+            double topConf = top.candidate().getConfidence();
+
+            // Check COMBINE: >= 2 distinct sources whose best remaining target is topTgt
+            List<CandidateProposal> combineGroup = findCoherentCombineGroup(renamePool, topTgt, topConf);
+            if (combineGroup.size() >= 2 && hasExclusivePartner(combineGroup, top, p -> countTargetsInPool(renamePool, p.srcKey()) == 1)) {
+                outRules.add(buildCombineRule(report, combineGroup));
+                Set<String> consumedSources = combineGroup.stream().map(CandidateProposal::srcKey).collect(Collectors.toSet());
+                renamePool.removeIf(p -> consumedSources.contains(p.srcKey()) || p.tgtKey().equals(topTgt));
+                continue;
+            }
+
+            // Check SPLIT: >= 2 distinct targets whose best remaining source is topSrc
+            List<CandidateProposal> splitGroup = findCoherentSplitGroup(renamePool, topSrc, topConf);
+            if (splitGroup.size() >= 2 && hasExclusivePartner(splitGroup, top, p -> countSourcesInPool(renamePool, p.tgtKey()) == 1)) {
+                outRules.add(buildSplitRule(report, splitGroup));
+                Set<String> consumedTargets = splitGroup.stream().map(CandidateProposal::tgtKey).collect(Collectors.toSet());
+                renamePool.removeIf(p -> p.srcKey().equals(topSrc) || consumedTargets.contains(p.tgtKey()));
+                continue;
+            }
+
+            // Default: clean 1-to-1 RENAME
+            outRules.add(top.rule());
+            renamePool.removeIf(p -> p.srcKey().equals(topSrc) || p.tgtKey().equals(topTgt));
+        }
+    }
+
+    private List<CandidateProposal> findCoherentCombineGroup(
+            List<CandidateProposal> pool, String tgtKey, double anchorConf) {
+        List<CandidateProposal> result = new ArrayList<>();
+        Set<String> seenNormalized = new HashSet<>();
+        for (CandidateProposal p : pool) {
+            if (!p.tgtKey().equals(tgtKey)) continue;
+            if (anchorConf - p.candidate().getConfidence() > GROUPING_CONFIDENCE_BAND) continue;
+            if (!bestRemainingTarget(pool, p.srcKey()).equals(tgtKey)) continue;
+            String norm = normalizeNull(p.candidate().getSourceNormalized());
+            if (!norm.isEmpty() && !seenNormalized.add(norm)) continue;
+            result.add(p);
+        }
+        return result;
+    }
+
+    private List<CandidateProposal> findCoherentSplitGroup(
+            List<CandidateProposal> pool, String srcKey, double anchorConf) {
+        List<CandidateProposal> result = new ArrayList<>();
+        Set<String> seenNormalized = new HashSet<>();
+        for (CandidateProposal p : pool) {
+            if (!p.srcKey().equals(srcKey)) continue;
+            if (anchorConf - p.candidate().getConfidence() > GROUPING_CONFIDENCE_BAND) continue;
+            if (!bestRemainingSource(pool, p.tgtKey()).equals(srcKey)) continue;
+            String norm = normalizeNull(p.candidate().getTargetNormalized());
+            if (!norm.isEmpty() && !seenNormalized.add(norm)) continue;
+            result.add(p);
+        }
+        return result;
+    }
+
+    private boolean hasExclusivePartner(
+            List<CandidateProposal> group,
+            CandidateProposal top,
+            java.util.function.Predicate<CandidateProposal> exclusiveCheck) {
+        return group.stream().anyMatch(p -> !p.equals(top) && exclusiveCheck.test(p));
+    }
+
+    private String bestRemainingTarget(List<CandidateProposal> pool, String srcKey) {
+        return pool.stream()
+                .filter(p -> p.srcKey().equals(srcKey))
+                .max(Comparator.comparingDouble(p -> p.candidate().getConfidence()))
+                .map(CandidateProposal::tgtKey)
+                .orElse("");
+    }
+
+    private String bestRemainingSource(List<CandidateProposal> pool, String tgtKey) {
+        return pool.stream()
+                .filter(p -> p.tgtKey().equals(tgtKey))
+                .max(Comparator.comparingDouble(p -> p.candidate().getConfidence()))
+                .map(CandidateProposal::srcKey)
+                .orElse("");
+    }
+
+    private long countTargetsInPool(List<CandidateProposal> pool, String srcKey) {
+        return pool.stream().filter(p -> p.srcKey().equals(srcKey)).map(CandidateProposal::tgtKey).distinct().count();
+    }
+
+    private long countSourcesInPool(List<CandidateProposal> pool, String tgtKey) {
+        return pool.stream().filter(p -> p.tgtKey().equals(tgtKey)).map(CandidateProposal::srcKey).distinct().count();
+    }
+
+    private TransformationRule buildCombineRule(CompatibilityReport report, List<CandidateProposal> group) {
+        List<CandidateProposal> ordered = group.stream()
+                .sorted(Comparator
+                        .comparing((CandidateProposal p) -> Optional.ofNullable(p.candidate().getSourceField().getId()).orElse(Long.MAX_VALUE))
+                        .thenComparing(p -> p.rule().getSourcePath()))
+                .toList();
+
+        CandidateProposal primary = ordered.get(0);
+        List<String> srcPaths = ordered.stream().map(p -> p.rule().getSourcePath()).toList();
+        TransformationRule rule = initializeMultiFieldRule(
+                report, ordered, TransformationRule.Operation.COMBINE,
+                srcPaths.get(0), primary.rule().getTargetPath(),
+                primary.rule().getSourceType(), primary.rule().getTargetType());
+
+        try {
+            rule.setSourcePaths(objectMapper.writeValueAsString(srcPaths));
+            Map<String, Object> params = new LinkedHashMap<>();
+            params.put("separator", " ");
+            params.put("order", srcPaths);
+            rule.setParameters(objectMapper.writeValueAsString(params));
+        } catch (Exception e) {
+            log.warn("Failed to serialize COMBINE metadata: {}", e.getMessage());
+            rule.setSourcePaths("[]");
+            rule.setParameters("{}");
+        }
+        return rule;
+    }
+
+    private TransformationRule buildSplitRule(CompatibilityReport report, List<CandidateProposal> group) {
+        List<CandidateProposal> ordered = group.stream()
+                .sorted(Comparator
+                        .comparing((CandidateProposal p) -> Optional.ofNullable(p.candidate().getTargetField().getId()).orElse(Long.MAX_VALUE))
+                        .thenComparing(p -> p.rule().getTargetPath()))
+                .toList();
+
+        CandidateProposal primary = ordered.get(0);
+        List<String> tgtPaths = ordered.stream().map(p -> p.rule().getTargetPath()).toList();
+        TransformationRule rule = initializeMultiFieldRule(
+                report, ordered, TransformationRule.Operation.SPLIT,
+                primary.rule().getSourcePath(), tgtPaths.get(0),
+                primary.rule().getSourceType(), primary.rule().getTargetType());
+
+        try {
+            rule.setTargetPaths(objectMapper.writeValueAsString(tgtPaths));
+            Map<String, Object> params = new LinkedHashMap<>();
+            params.put("separator", " ");
+            params.put("targets", tgtPaths);
+            rule.setParameters(objectMapper.writeValueAsString(params));
+        } catch (Exception e) {
+            log.warn("Failed to serialize SPLIT metadata: {}", e.getMessage());
+            rule.setTargetPaths("[]");
+            rule.setParameters("{}");
+        }
+        return rule;
+    }
+
+    private TransformationRule initializeMultiFieldRule(
+            CompatibilityReport report,
+            List<CandidateProposal> ordered,
+            TransformationRule.Operation operation,
+            String primarySourcePath,
+            String primaryTargetPath,
+            String sourceType,
+            String targetType) {
+
+        CandidateProposal primary = ordered.get(0);
+        CandidateProposal bestAnchor = ordered.stream()
+                .max(Comparator.comparingDouble(p -> p.candidate().getConfidence()))
+                .orElse(primary);
+        double minConfidence = ordered.stream()
+                .mapToDouble(p -> p.candidate().getConfidence())
+                .min().orElse(0.0);
+        boolean allAuto = ordered.stream()
+                .allMatch(p -> MatchCandidate.ApprovalStatus.AUTO_APPROVED == p.candidate().getApprovalStatus());
+
+        Endpoint srcEp = primary.candidate().getSourceField().getEndpoint();
+        Endpoint tgtEp = primary.candidate().getTargetField().getEndpoint();
+
+        TransformationRule rule = new TransformationRule();
+        rule.setReport(report);
+        rule.setMatchCandidate(bestAnchor.candidate());
+        rule.setSourceEndpoint(srcEp);
+        rule.setTargetEndpoint(tgtEp);
+        rule.setSourceEndpointPath(srcEp.getHttpMethod() + " " + srcEp.getPath());
+        rule.setTargetEndpointPath(tgtEp.getHttpMethod() + " " + tgtEp.getPath());
+        rule.setSourcePath(primarySourcePath);
+        rule.setTargetPath(primaryTargetPath);
+        rule.setOperation(operation);
+        rule.setSourceType(sourceType);
+        rule.setTargetType(targetType);
+        rule.setConfidence(minConfidence);
+        rule.setCandidateStatus(allAuto
+                ? MatchCandidate.ApprovalStatus.AUTO_APPROVED.name()
+                : MatchCandidate.ApprovalStatus.REQUIRES_REVIEW.name());
+        return rule;
+    }
+
+    private boolean applyPriorApprovalIfMatches(TransformationRule rule, Long currentReportId) {
+        List<TransformationRule> prior = ruleRepository.findPreviouslyApproved(
+                rule.getSourcePath(), rule.getTargetPath(), rule.getOperation(), currentReportId);
+        for (TransformationRule prev : prior) {
+            if (Objects.equals(rule.getSourcePaths(), prev.getSourcePaths())
+                    && Objects.equals(rule.getTargetPaths(), prev.getTargetPaths())
+                    && Objects.equals(rule.getParameters(), prev.getParameters())) {
+                rule.setRuleStatus(TransformationRule.RuleStatus.APPROVED);
+                rule.setApprovedAt(java.time.Instant.now());
+                rule.setApprovalNote(String.format(
+                        "Auto-approved: matches previously approved rule #%d (report #%d)",
+                        prev.getId(), prev.getReport().getId()));
+                log.info("  rule ({} {} → {}) auto-approved (matches rule #{} from report #{})",
+                        rule.getOperation(), rule.getSourcePath(), rule.getTargetPath(),
+                        prev.getId(), prev.getReport().getId());
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void validateMultiPaths(String rawJson, String missingMessage, List<String> errors) {
+        if (isBlank(rawJson)) {
+            errors.add(missingMessage);
+            return;
+        }
+        try {
+            List<String> paths = objectMapper.readValue(rawJson, new TypeReference<List<String>>() {});
+            long nonBlankCount = paths.stream().filter(p -> p != null && !p.isBlank()).count();
+            if (nonBlankCount < 2) {
+                errors.add(missingMessage);
+            }
+        } catch (Exception e) {
+            errors.add("Multi-path JSON array is malformed: " + e.getMessage());
+        }
+    }
+
+    private List<String> cleanPathList(List<String> raw) {
+        if (raw == null) return List.of();
+        return raw.stream()
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .distinct()
+                .toList();
+    }
+
+    private boolean isCombineSplitType(String type) {
+        return type != null && STRING_COMBINE_SPLIT_TYPES.contains(type.toLowerCase());
     }
 }

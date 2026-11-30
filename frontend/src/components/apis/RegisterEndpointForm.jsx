@@ -4,6 +4,45 @@ import ErrorBanner from '../common/ErrorBanner.jsx';
 const HTTP_METHODS = ['GET','POST','PUT','PATCH','DELETE'];
 
 /**
+ * Normalize and validate a JSON schema string entered in the form.
+ * Handles accidental outer quotes or backslash-escaped JSON copied from API payloads.
+ */
+function normalizeSchemaInput(raw, fieldLabel) {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const tryParseObject = (candidate) => {
+    const parsed = JSON.parse(candidate);
+    if (typeof parsed === 'string') {
+      return tryParseObject(parsed);
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`${fieldLabel} must be a JSON object.`);
+    }
+    return candidate === trimmed ? trimmed : JSON.stringify(parsed);
+  };
+
+  try {
+    return tryParseObject(trimmed);
+  } catch (err) {
+    if (trimmed.includes('\\"')) {
+      for (const candidate of [
+        () => JSON.parse(`"${trimmed.replace(/^"|"$/g, '')}"`),
+        () => trimmed.replace(/\\"/g, '"'),
+      ]) {
+        try {
+          return tryParseObject(candidate());
+        } catch {
+          // try next unescape strategy
+        }
+      }
+    }
+    if (err.message.startsWith(fieldLabel)) throw err;
+    throw new Error(`${fieldLabel} is not valid JSON: ${err.message}`);
+  }
+}
+
+/**
  * RegisterEndpointForm
  * Inline form to add an endpoint to a specific API version.
  *
@@ -22,6 +61,15 @@ export default function RegisterEndpointForm({ versionId, onSuccess, onCancel })
     e.preventDefault();
     setError(null);
     if (!path.trim()) { setError('Path is required.'); return; }
+    let normalizedReq;
+    let normalizedResp;
+    try {
+      normalizedReq  = normalizeSchemaInput(reqSch, 'Request Schema');
+      normalizedResp = normalizeSchemaInput(respSch, 'Response Schema');
+    } catch (err) {
+      setError(err.message);
+      return;
+    }
     setBusy(true);
     try {
       const { createEndpoint } = await import('../../api/apis.js');
@@ -30,8 +78,8 @@ export default function RegisterEndpointForm({ versionId, onSuccess, onCancel })
         httpMethod: method,
         path: path.trim(),
         description: desc.trim() || null,
-        requestSchema: reqSch.trim() || null,
-        responseSchema: respSch.trim() || null,
+        requestSchema: normalizedReq,
+        responseSchema: normalizedResp,
       });
       setPath(''); setDesc(''); setReqSch(''); setRespSch('');
       onSuccess(ep);

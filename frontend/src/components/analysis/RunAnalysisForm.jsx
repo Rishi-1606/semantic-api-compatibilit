@@ -29,6 +29,12 @@ export default function RunAnalysisForm({ allVersions, onSuccess }) {
 
       setStep('Running Phase 6 semantic matching…');
       const session = await runSemanticAnalysis(Number(srcId), Number(tgtId));
+      if (session?.status && session.status !== 'COMPLETED') {
+        throw new Error(
+          session.errorMessage ||
+          `Semantic matching did not complete (status: ${session.status}).`
+        );
+      }
 
       setStep('Running Phase 7 compatibility engine…');
       const report  = await runCompatibilityReport(session.id);

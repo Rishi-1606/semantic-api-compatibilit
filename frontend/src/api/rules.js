@@ -98,3 +98,15 @@ export function rejectRule(ruleId, reason) {
 export function autoApproveForReport(reportId) {
   return apiFetch(`/api/approval/reports/${reportId}/auto-approve`, { method: 'POST' });
 }
+
+/**
+ * POST /api/transformation-rules
+ * Create a custom transformation rule (e.g. COMBINE, SPLIT, etc.) attached to a report.
+ * @returns {Promise<TransformationRuleResponse>}
+ */
+export function createCustomRule(payload) {
+  return apiFetch('/api/transformation-rules', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
