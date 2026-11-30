@@ -38,6 +38,7 @@ import { apiFetch } from './client.js';
 export function generateRules(reportId) {
   return apiFetch('/api/transformation-rules/generate', {
     method: 'POST',
+    timeoutMs: 30000,
     body: JSON.stringify({ reportId }),
   });
 }
@@ -96,7 +97,10 @@ export function rejectRule(ruleId, reason) {
  * @returns {Promise<AutoApprovalResult>}
  */
 export function autoApproveForReport(reportId) {
-  return apiFetch(`/api/approval/reports/${reportId}/auto-approve`, { method: 'POST' });
+  return apiFetch(`/api/approval/reports/${reportId}/auto-approve`, {
+    method: 'POST',
+    timeoutMs: 30000,
+  });
 }
 
 /**

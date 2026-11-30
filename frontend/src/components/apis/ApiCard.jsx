@@ -1,4 +1,5 @@
 import { useNavigate } from 'react-router-dom';
+import { ApiLayersIcon } from '../common/Icons.jsx';
 
 /**
  * ApiCard
@@ -18,7 +19,7 @@ export default function ApiCard({ api }) {
       id={`api-card-${api.id}`}
     >
       <div className="api-card-header">
-        <span className="api-card-icon">??</span>
+        <span className="api-card-icon"><ApiLayersIcon size={18} /></span>
         <h3 className="api-card-name">{api.name}</h3>
         <span className="api-card-badge">{api.versionCount} version{api.versionCount !== 1 ? 's' : ''}</span>
       </div>

@@ -10,10 +10,17 @@ import RegisterEndpointForm from '../components/apis/RegisterEndpointForm.jsx';
 import EmptyState from '../components/common/EmptyState.jsx';
 import ErrorBanner from '../components/common/ErrorBanner.jsx';
 import JsonBlock from '../components/common/JsonBlock.jsx';
+import {
+  ArrowLeftIcon,
+  PlusIcon,
+  CloseIcon,
+  SparklesIcon,
+  CheckIcon,
+} from '../components/common/Icons.jsx';
 
 /**
  * ApiDetailPage  /apis/:apiId
- * Shows API details, versions, endpoints, schema fields.
+ * Shows API details, versions, endpoints, and extracted schema fields.
  */
 export default function ApiDetailPage() {
   const { apiId }  = useParams();
@@ -22,17 +29,19 @@ export default function ApiDetailPage() {
   const [api,       setApi]       = useState(null);
   const [versions,  setVersions]  = useState([]);
   const [endpoints, setEndpoints] = useState({});   // versionId -> EndpointResponse[]
-  const [schema,    setSchema]    = useState({});    // endpointId -> SchemaFieldResponse[]
+  const [schema,    setSchema]    = useState({});   // endpointId -> SchemaFieldResponse[]
   const [loading,   setLoading]   = useState(true);
-  const [error,     setError]     = useState(null);
+  const [loadError, setLoadError] = useState(null);
+  const [actionError, setActionError] = useState(null);
 
   const [showVerForm,  setShowVerForm]  = useState(false);
-  const [activeVer,    setActiveVer]    = useState(null); // versionId for add-endpoint form
-  const [busyEp,       setBusyEp]       = useState({});   // endpointId -> 'analyze'|'nlp'|null
+  const [activeVer,    setActiveVer]    = useState(null);
+  const [busyEp,       setBusyEp]       = useState({});
+  const [doneEp,       setDoneEp]       = useState({});
 
   const load = useCallback(async () => {
     setLoading(true);
-    setError(null);
+    setLoadError(null);
     try {
       const [apiData, versionData] = await Promise.all([
         getApi(Number(apiId)),
@@ -40,15 +49,26 @@ export default function ApiDetailPage() {
       ]);
       setApi(apiData);
       setVersions(versionData);
-      // Load endpoints for each version
+
       const epMap = {};
       await Promise.all(versionData.map(async v => {
         try { epMap[v.id] = await getEndpointsForVersion(v.id); }
         catch { epMap[v.id] = []; }
       }));
       setEndpoints(epMap);
+
+      // Load already-persisted schema fields for each endpoint
+      const allEps = Object.values(epMap).flat();
+      const schemaMap = {};
+      await Promise.all(allEps.map(async ep => {
+        try {
+          const fields = await getEndpointSchema(ep.id);
+          if (fields && fields.length > 0) schemaMap[ep.id] = fields;
+        } catch { /* not analyzed yet */ }
+      }));
+      setSchema(schemaMap);
     } catch (err) {
-      setError(err.message);
+      setLoadError(err.message);
     } finally {
       setLoading(false);
     }
@@ -71,22 +91,24 @@ export default function ApiDetailPage() {
   };
 
   const handleAnalyze = async (epId) => {
+    setActionError(null);
     setBusyEp(prev => ({ ...prev, [epId]: 'analyze' }));
     try {
       await analyzeEndpointSchema(epId);
       await runNlpOnEndpoint(epId);
       const fields = await getEndpointSchema(epId);
       setSchema(prev => ({ ...prev, [epId]: fields }));
+      setDoneEp(prev => ({ ...prev, [epId]: true }));
     } catch (err) {
-      setError(err.message);
+      setActionError(err.message);
     } finally {
       setBusyEp(prev => ({ ...prev, [epId]: null }));
     }
   };
 
-  if (loading) return <div className="page"><p className="muted-text">Loading…</p></div>;
-  if (error)   return <div className="page"><ErrorBanner message={error} /></div>;
-  if (!api)    return <div className="page"><p className="muted-text">API not found.</p></div>;
+  if (loading)   return <div className="page"><p className="muted-text">Loading…</p></div>;
+  if (loadError) return <div className="page"><ErrorBanner message={loadError} /></div>;
+  if (!api)      return <div className="page"><p className="muted-text">API not found.</p></div>;
 
   return (
     <div className="page">
@@ -94,14 +116,18 @@ export default function ApiDetailPage() {
         title={api.name}
         subtitle={api.description || 'No description'}
         actions={
-          <button className="btn btn-secondary" onClick={() => navigate('/apis')}>? Back</button>
+          <button className="btn btn-secondary" onClick={() => navigate('/apis')}>
+            <ArrowLeftIcon size={14} /> Back
+          </button>
         }
       />
+
+      <ErrorBanner message={actionError} onDismiss={() => setActionError(null)} />
 
       <div className="section-header">
         <h2 className="section-title">Versions ({versions.length})</h2>
         <button className="btn btn-primary" id="add-version-btn" onClick={() => setShowVerForm(f => !f)}>
-          {showVerForm ? '? Cancel' : '+ Add Version'}
+          {showVerForm ? <><CloseIcon size={14} /> Cancel</> : <><PlusIcon size={14} /> Add Version</>}
         </button>
       </div>
 
@@ -112,7 +138,7 @@ export default function ApiDetailPage() {
       )}
 
       {versions.length === 0 ? (
-        <EmptyState icon="??" title="No versions yet" message="Add the first version above." />
+        <EmptyState title="No versions yet" message="Add the first version above." />
       ) : (
         versions.map(ver => (
           <section key={ver.id} className="section version-section">
@@ -126,7 +152,7 @@ export default function ApiDetailPage() {
                 id={`add-endpoint-btn-${ver.id}`}
                 onClick={() => setActiveVer(activeVer === ver.id ? null : ver.id)}
               >
-                {activeVer === ver.id ? '? Cancel' : '+ Add Endpoint'}
+                {activeVer === ver.id ? <><CloseIcon size={13} /> Cancel</> : <><PlusIcon size={13} /> Add Endpoint</>}
               </button>
             </div>
 
@@ -142,13 +168,17 @@ export default function ApiDetailPage() {
                   <div className="endpoint-header">
                     <span className={`http-method method-${ep.httpMethod.toLowerCase()}`}>{ep.httpMethod}</span>
                     <code className="endpoint-path">{ep.path}</code>
+                    {doneEp[ep.id] && (
+                      <span className="inline-ok-badge"><CheckIcon size={12} /> Analyzed</span>
+                    )}
                     <button
                       className="btn btn-secondary btn-sm"
                       id={`analyze-ep-${ep.id}`}
                       onClick={() => handleAnalyze(ep.id)}
                       disabled={busyEp[ep.id] === 'analyze'}
                     >
-                      {busyEp[ep.id] ? '? Analyzing…' : '? Analyze Schema + NLP'}
+                      <SparklesIcon size={13} />
+                      {busyEp[ep.id] ? 'Analyzing…' : 'Analyze Schema + NLP'}
                     </button>
                   </div>
                   {ep.description && <p className="muted-text">{ep.description}</p>}
@@ -159,15 +189,16 @@ export default function ApiDetailPage() {
                       <div className="table-wrap">
                         <table className="data-table">
                           <thead>
-                            <tr><th>Field</th><th>Type</th><th>Schema</th><th>Required</th></tr>
+                            <tr><th>Field</th><th>Type</th><th>Schema</th><th>Required</th><th>Metadata</th></tr>
                           </thead>
                           <tbody>
                             {schema[ep.id].map(f => (
                               <tr key={f.id} className="data-tr">
                                 <td><code>{f.fieldPath}</code></td>
-                                <td>{f.fieldType}</td>
+                                <td><span className="type-chip">{f.fieldType}</span></td>
                                 <td>{f.schemaType}</td>
-                                <td>{f.required ? '?' : '—'}</td>
+                                <td>{f.required ? <CheckIcon size={14} /> : '—'}</td>
+                                <td className="muted-text">{f.description || '—'}</td>
                               </tr>
                             ))}
                           </tbody>
@@ -176,8 +207,11 @@ export default function ApiDetailPage() {
                     </div>
                   )}
 
-                  {ep.requestSchema && (
-                    <JsonBlock label="Request Schema" value={ep.requestSchema} />
+                  {(ep.requestSchema || ep.responseSchema) && (
+                    <div className="schema-grid">
+                      {ep.requestSchema && <JsonBlock label="Request Schema" value={ep.requestSchema} />}
+                      {ep.responseSchema && <JsonBlock label="Response Schema" value={ep.responseSchema} />}
+                    </div>
                   )}
                 </div>
               ))

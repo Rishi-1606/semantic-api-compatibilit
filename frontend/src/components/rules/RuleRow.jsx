@@ -2,20 +2,12 @@ import { useState } from 'react';
 import ConfidenceBar from '../common/ConfidenceBar.jsx';
 import RuleStatusBadge from './RuleStatusBadge.jsx';
 import Modal from '../common/Modal.jsx';
-import { formatRuleMapping } from '../../utils/ruleFormat.js';
+import { formatRuleMapping, formatRuleParameters } from '../../utils/ruleFormat.js';
+import { CheckIcon, CloseIcon } from '../common/Icons.jsx';
 
 /**
  * RuleRow
- * Single table row for a TransformationRule with inline approve/reject actions.
- *
- * Rule shape (from TransformationRuleResponse DTO):
- *   id, sourcePath, targetPath, operation, confidence, ruleStatus,
- *   candidateStatus, createdAt, approvedAt, rejectedAt, approvalNote,
- *   rejectionReason, sourceEndpointPath, targetEndpointPath
- *
- * @param {object}   rule
- * @param {function} onApprove(ruleId, reason)
- * @param {function} onReject(ruleId, reason)
+ * Single table row for a TransformationRule with parameters summary and approve/reject actions.
  */
 export default function RuleRow({ rule, onApprove, onReject }) {
   const [approveOpen, setApproveOpen] = useState(false);
@@ -42,16 +34,33 @@ export default function RuleRow({ rule, onApprove, onReject }) {
     iso ? new Date(iso).toLocaleString() : '—';
 
   const { sourceLabel, targetLabel } = formatRuleMapping(rule);
+  const paramsSummary = formatRuleParameters(rule);
 
   return (
     <>
       <tr className={`rule-row${isInvalid ? ' rule-row--invalid' : rule.ruleStatus === 'REJECTED' ? ' rule-row--rejected' : ''}`}>
         <td className="rule-td">
-          <code className="rule-path">{sourceLabel}</code>
-          <span className="rule-arrow"> → </span>
-          <code className="rule-path">{targetLabel}</code>
+          <div className="rule-mapping-main">
+            <code className="rule-path">{sourceLabel}</code>
+            <span className="rule-arrow"> → </span>
+            <code className="rule-path">{targetLabel}</code>
+          </div>
+          {paramsSummary && (
+            <div className="rule-param-hint">{paramsSummary}</div>
+          )}
+          {rule.validationErrors && (
+            <div className="rule-error-hint">{rule.validationErrors}</div>
+          )}
+          {rule.approvalNote && rule.ruleStatus === 'APPROVED' && (
+            <div className="rule-note-hint">{rule.approvalNote}</div>
+          )}
+          {rule.rejectionReason && rule.ruleStatus === 'REJECTED' && (
+            <div className="rule-error-hint">Reason: {rule.rejectionReason}</div>
+          )}
         </td>
-        <td className="rule-td rule-op">{rule.operation}</td>
+        <td className="rule-td">
+          <span className="op-chip">{rule.operation}</span>
+        </td>
         <td className="rule-td">
           <ConfidenceBar value={rule.confidence} />
         </td>
@@ -59,9 +68,9 @@ export default function RuleRow({ rule, onApprove, onReject }) {
           <RuleStatusBadge status={rule.ruleStatus} />
         </td>
         <td className="rule-td rule-dates">
-          <small title="Created">?? {fmtDate(rule.createdAt)}</small>
-          {rule.approvedAt && <small title="Approved">? {fmtDate(rule.approvedAt)}</small>}
-          {rule.rejectedAt && <small title="Rejected">? {fmtDate(rule.rejectedAt)}</small>}
+          <small title="Created">Created: {fmtDate(rule.createdAt)}</small>
+          {rule.approvedAt && <small title="Approved" className="date-ok">Approved: {fmtDate(rule.approvedAt)}</small>}
+          {rule.rejectedAt && <small title="Rejected" className="date-bad">Rejected: {fmtDate(rule.rejectedAt)}</small>}
         </td>
         <td className="rule-td rule-actions">
           {isApprovable && (
@@ -71,8 +80,9 @@ export default function RuleRow({ rule, onApprove, onReject }) {
               onClick={() => setApproveOpen(true)}
               disabled={busy}
               title="Approve this rule"
+              aria-label="Approve this rule"
             >
-              ? Approve
+              <CheckIcon size={13} /> Approve
             </button>
           )}
           {isRejectable && (
@@ -82,8 +92,9 @@ export default function RuleRow({ rule, onApprove, onReject }) {
               onClick={() => setRejectOpen(true)}
               disabled={busy}
               title="Reject this rule"
+              aria-label="Reject this rule"
             >
-              ? Reject
+              <CloseIcon size={13} /> Reject
             </button>
           )}
           {!isApprovable && !isRejectable && <span className="rule-no-action">—</span>}
@@ -101,7 +112,7 @@ export default function RuleRow({ rule, onApprove, onReject }) {
         onCancel={() => setApproveOpen(false)}
       >
         <p>Approve rule: <strong>{sourceLabel} → {targetLabel}</strong>?</p>
-        <p className="modal-op">Operation: {rule.operation}</p>
+        <p className="modal-op">Operation: {rule.operation}{paramsSummary ? ` (${paramsSummary})` : ''}</p>
       </Modal>
 
       {/* Reject modal */}

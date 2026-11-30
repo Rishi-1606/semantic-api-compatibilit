@@ -7,6 +7,7 @@ import RunAnalysisForm from '../components/analysis/RunAnalysisForm.jsx';
 import ReportSummaryCard from '../components/analysis/ReportSummaryCard.jsx';
 import EmptyState from '../components/common/EmptyState.jsx';
 import ErrorBanner from '../components/common/ErrorBanner.jsx';
+import { SparklesIcon, CloseIcon } from '../components/common/Icons.jsx';
 
 /**
  * AnalysisPage  /analysis
@@ -26,12 +27,10 @@ export default function AnalysisPage() {
     setError(null);
     try {
       const apis = await listApis();
-      // Collect all versions for the run-form dropdowns
       const versionsArrays = await Promise.all(apis.map(a => getVersionsForApi(a.id).catch(() => [])));
       const flat = versionsArrays.flat();
       setAllVersions(flat);
 
-      // Load reports for each version (deduplicated by report id)
       const reportMap = {};
       await Promise.all(flat.map(async v => {
         try {
@@ -59,10 +58,10 @@ export default function AnalysisPage() {
     <div className="page">
       <PageHeader
         title="Compatibility Analysis"
-        subtitle="Run semantic analysis between API versions and view reports"
+        subtitle="Run semantic matching and compatibility scoring between API versions"
         actions={
           <button id="run-analysis-toggle-btn" className="btn btn-primary" onClick={() => setShowForm(f => !f)}>
-            {showForm ? '? Cancel' : '? New Analysis'}
+            {showForm ? <><CloseIcon size={14} /> Cancel</> : <><SparklesIcon size={14} /> New Analysis</>}
           </button>
         }
       />
@@ -80,8 +79,10 @@ export default function AnalysisPage() {
         {loading ? (
           <p className="muted-text">Loading…</p>
         ) : reports.length === 0 ? (
-          <EmptyState icon="??" title="No reports yet"
-            message="Run your first analysis above." />
+          <EmptyState
+            title="No reports yet"
+            message="Run your first semantic compatibility analysis above."
+          />
         ) : (
           <div className="report-list" id="report-list">
             {reports.map(r => <ReportSummaryCard key={r.id} report={r} />)}

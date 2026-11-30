@@ -1,12 +1,10 @@
 import { useNavigate } from 'react-router-dom';
 import ConfidenceBar from '../common/ConfidenceBar.jsx';
+import { ArrowRightIcon } from '../common/Icons.jsx';
 
 /**
  * ReportSummaryCard
  * Compact card for a CompatibilityReportResponse (list view).
- *
- * Fields used: id, sourceVersionName, targetVersionName,
- *   compatibilityStatus, overallScore, matchedFields, totalSourceFields, createdAt
  */
 export default function ReportSummaryCard({ report }) {
   const navigate = useNavigate();
@@ -28,7 +26,9 @@ export default function ReportSummaryCard({ report }) {
     >
       <div className="report-card-header">
         <span className="report-card-versions">
-          {report.sourceVersionName} <span className="arrow">?</span> {report.targetVersionName}
+          {report.sourceVersionName}{' '}
+          <span className="arrow" aria-label="to"><ArrowRightIcon size={14} /></span>{' '}
+          {report.targetVersionName}
         </span>
         <span className="report-card-status" style={{ color: statusColor }}>
           {report.compatibilityStatus?.replace(/_/g, ' ')}
@@ -38,7 +38,7 @@ export default function ReportSummaryCard({ report }) {
         <ConfidenceBar value={report.overallScore} />
       </div>
       <p className="report-card-meta">
-        {report.matchedFields}/{report.totalSourceFields} fields matched ·{' '}
+        Report #{report.id} · {report.matchedFields}/{report.totalSourceFields} fields matched ·{' '}
         {report.createdAt ? new Date(report.createdAt).toLocaleString() : ''}
       </p>
     </div>

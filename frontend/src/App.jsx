@@ -7,6 +7,7 @@ import AnalysisPage      from './pages/AnalysisPage.jsx';
 import ReportDetailPage  from './pages/ReportDetailPage.jsx';
 import RulesPage         from './pages/RulesPage.jsx';
 import TesterPage        from './pages/TesterPage.jsx';
+import EmptyState        from './components/common/EmptyState.jsx';
 import './App.css';
 
 /**
@@ -39,13 +40,10 @@ export default function App() {
 function NotFound() {
   return (
     <div className="page">
-      <div className="empty-state">
-        <div className="empty-state-icon">??</div>
-        <p className="empty-state-title">Page not found</p>
-        <p className="empty-state-msg">
-          Use the sidebar to navigate to a valid page.
-        </p>
-      </div>
+      <EmptyState
+        title="Page not found"
+        message="Use the sidebar to navigate to a valid page."
+      />
     </div>
   );
 }

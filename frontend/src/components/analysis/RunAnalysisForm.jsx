@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import ErrorBanner from '../common/ErrorBanner.jsx';
+import { PlayIcon, RefreshIcon } from '../common/Icons.jsx';
 
 /**
  * RunAnalysisForm
@@ -77,10 +78,14 @@ export default function RunAnalysisForm({ allVersions, onSuccess }) {
           </select>
         </div>
       </div>
-      {step && <p className="step-indicator">? {step}</p>}
+      {step && (
+        <p className="step-indicator">
+          <RefreshIcon size={14} spinning /> {step}
+        </p>
+      )}
       <div className="form-actions">
         <button type="submit" className="btn btn-primary" disabled={busy} id="run-analysis-btn">
-          {busy ? 'Analyzing…' : '? Run Analysis'}
+          {busy ? <><RefreshIcon size={14} spinning /> Analyzing…</> : <><PlayIcon size={14} /> Run Analysis</>}
         </button>
       </div>
     </form>

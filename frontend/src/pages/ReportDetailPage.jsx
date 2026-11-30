@@ -7,24 +7,26 @@ import MappingTable from '../components/analysis/MappingTable.jsx';
 import EndpointResultRow from '../components/analysis/EndpointResultRow.jsx';
 import ConfidenceBar from '../components/common/ConfidenceBar.jsx';
 import ErrorBanner from '../components/common/ErrorBanner.jsx';
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  SparklesIcon,
+  SearchIcon,
+} from '../components/common/Icons.jsx';
 
 /**
  * ReportDetailPage  /analysis/:reportId
  * Full compatibility report with field mappings and endpoint breakdown.
- *
- * Uses GET /api/reports/{reportId} which returns:
- *   CompatibilityReportResponse with embedded endpointResults
- *   (endpointResults does NOT include candidate lists — use matchSession for those)
- *
- * To display field mapping candidates, we load the match session via
- * GET /api/compatibility/{sessionId} (which includes candidates[]).
  */
 export default function ReportDetailPage() {
   const { reportId } = useParams();
   const navigate     = useNavigate();
 
   const [report,     setReport]     = useState(null);
+  const [session,    setSession]    = useState(null);
   const [candidates, setCandidates] = useState([]);
+  const [candFilter, setCandFilter] = useState('ALL');
+  const [candSearch, setCandSearch] = useState('');
   const [loading,    setLoading]    = useState(true);
   const [error,      setError]      = useState(null);
   const [genBusy,    setGenBusy]    = useState(false);
@@ -37,11 +39,11 @@ export default function ReportDetailPage() {
     try {
       const r = await getReport(Number(reportId));
       setReport(r);
-      // Load match session to get candidates (field-level mappings)
       const { getMatchSession } = await import('../api/compatibility.js');
       if (r.matchSessionId) {
-        const session = await getMatchSession(r.matchSessionId);
-        setCandidates(session.candidates || []);
+        const s = await getMatchSession(r.matchSessionId);
+        setSession(s);
+        setCandidates(s.candidates || []);
       }
     } catch (err) {
       setError(err.message);
@@ -76,13 +78,26 @@ export default function ReportDetailPage() {
     INCOMPATIBLE:         'var(--accent-red)',
   }[report.compatibilityStatus] || 'var(--text-secondary)';
 
+  const visibleCandidates = candidates.filter(c => {
+    if (candFilter === 'ACCEPTED' && c.approvalStatus === 'LOW_CONFIDENCE') return false;
+    if (candFilter === 'LOW' && c.approvalStatus !== 'LOW_CONFIDENCE') return false;
+    if (candSearch.trim()) {
+      const q = candSearch.trim().toLowerCase();
+      return (c.sourcePath || '').toLowerCase().includes(q)
+        || (c.targetPath || '').toLowerCase().includes(q);
+    }
+    return true;
+  });
+
   return (
     <div className="page">
       <PageHeader
-        title={`${report.sourceVersionName} ? ${report.targetVersionName}`}
-        subtitle={`Compatibility Report #${report.id}`}
+        title={`${report.sourceVersionName} \u2192 ${report.targetVersionName}`}
+        subtitle={`Compatibility Report #${report.id}${session?.embeddingProvider ? ` · ${session.embeddingProvider} (${session.embeddingModel})` : ''}`}
         actions={
-          <button className="btn btn-secondary" onClick={() => navigate('/analysis')}>? Back</button>
+          <button className="btn btn-secondary" onClick={() => navigate('/analysis')}>
+            <ArrowLeftIcon size={14} /> Back
+          </button>
         }
       />
 
@@ -95,7 +110,8 @@ export default function ReportDetailPage() {
           <ConfidenceBar value={report.overallScore} />
           <span className="report-score-detail">
             {report.matchedFields}/{report.totalSourceFields} fields matched ·{' '}
-            {report.autoApprovedCount} auto-approved · {report.requiresReviewCount} need review
+            {report.autoApprovedCount} auto-approved · {report.requiresReviewCount} need review ·{' '}
+            {report.unmatchedRequiredFields} unmatched required
           </span>
         </div>
       </div>
@@ -133,8 +149,33 @@ export default function ReportDetailPage() {
 
       {/* -- Field mapping candidates -- */}
       <section className="section">
-        <h2 className="section-title">Field Mappings ({candidates.length})</h2>
-        <MappingTable candidates={candidates} />
+        <div className="section-header">
+          <h2 className="section-title">Field Mappings ({visibleCandidates.length})</h2>
+          <div className="filter-bar">
+            <div className="search-wrap">
+              <SearchIcon size={13} />
+              <input
+                type="text"
+                className="search-input"
+                placeholder="Filter fields…"
+                value={candSearch}
+                onChange={e => setCandSearch(e.target.value)}
+              />
+            </div>
+            <div className="filter-pills">
+              <button type="button" className={`filter-pill${candFilter === 'ALL' ? ' filter-pill--active' : ''}`} onClick={() => setCandFilter('ALL')}>
+                All ({candidates.length})
+              </button>
+              <button type="button" className={`filter-pill${candFilter === 'ACCEPTED' ? ' filter-pill--active' : ''}`} onClick={() => setCandFilter('ACCEPTED')}>
+                Accepted
+              </button>
+              <button type="button" className={`filter-pill${candFilter === 'LOW' ? ' filter-pill--active' : ''}`} onClick={() => setCandFilter('LOW')}>
+                Low Confidence
+              </button>
+            </div>
+          </div>
+        </div>
+        <MappingTable candidates={visibleCandidates} />
       </section>
 
       {/* -- Generate rules -- */}
@@ -147,7 +188,8 @@ export default function ReportDetailPage() {
             onClick={handleGenerateRules}
             disabled={genBusy}
           >
-            {genBusy ? '? Generating…' : '? Generate Transformation Rules'}
+            <SparklesIcon size={14} />
+            {genBusy ? 'Generating…' : 'Generate Transformation Rules'}
           </button>
         </div>
         <ErrorBanner message={genError} onDismiss={() => setGenError(null)} />
@@ -159,7 +201,7 @@ export default function ReportDetailPage() {
         <p className="muted-text">
           After generating rules, review and approve them in the{' '}
           <button className="link-btn" onClick={() => navigate(`/rules?reportId=${reportId}`)}>
-            Rules page ?
+            Rules page <ArrowRightIcon size={12} />
           </button>
         </p>
       </section>

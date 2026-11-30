@@ -60,7 +60,10 @@ export function createEndpoint(data) {
 
 export function analyzeEndpointSchema(endpointId) {
   // Returns: { endpointId, totalFields, requestFields, responseFields }
-  return apiFetch(`/api/endpoints/${endpointId}/analyze`, { method: 'POST' });
+  return apiFetch(`/api/endpoints/${endpointId}/analyze`, {
+    method: 'POST',
+    timeoutMs: 15000,
+  });
 }
 
 export function getEndpointSchema(endpointId) {
@@ -72,7 +75,10 @@ export function getEndpointSchema(endpointId) {
 
 export function runNlpOnEndpoint(endpointId) {
   // Returns: { endpointId, processedFields, results }
-  return apiFetch(`/api/endpoints/${endpointId}/nlp`, { method: 'POST' });
+  return apiFetch(`/api/endpoints/${endpointId}/nlp`, {
+    method: 'POST',
+    timeoutMs: 15000,
+  });
 }
 
 export function getNlpResults(endpointId) {

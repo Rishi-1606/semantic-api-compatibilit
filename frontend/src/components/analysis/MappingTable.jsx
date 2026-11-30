@@ -2,17 +2,11 @@ import ConfidenceBar from '../common/ConfidenceBar.jsx';
 
 /**
  * MappingTable
- * Displays semantic match candidates as a table with confidence bars.
- *
- * MatchCandidateResponse fields used:
- *   sourcePath, sourceOriginalName, targetPath, targetOriginalName,
- *   confidence, approvalStatus, cosineSimilarity
- *
- * @param {Array} candidates - MatchCandidateResponse[]
+ * Displays semantic match candidates with confidence & context factors.
  */
 export default function MappingTable({ candidates }) {
   if (!candidates || candidates.length === 0) {
-    return <p className="muted-text">No field mappings found.</p>;
+    return <p className="muted-text">No field mappings match this filter.</p>;
   }
 
   const statusColor = {
@@ -29,6 +23,7 @@ export default function MappingTable({ candidates }) {
           <tr>
             <th>Source Field</th>
             <th>Target Field</th>
+            <th>Factors (Cos · Type · Path)</th>
             <th>Confidence</th>
             <th>Status</th>
           </tr>
@@ -48,10 +43,17 @@ export default function MappingTable({ candidates }) {
                   <small className="field-orig"> ({c.targetOriginalName})</small>
                 )}
               </td>
+              <td className="factors-cell">
+                {c.cosineSimilarity != null ? (
+                  <code>
+                    {Math.round(c.cosineSimilarity * 100)}% · {c.typeFactor ?? 1} · {c.pathFactor ?? 1}
+                  </code>
+                ) : '—'}
+              </td>
               <td><ConfidenceBar value={c.confidence} /></td>
               <td>
                 <span className="candidate-status" style={{ color: statusColor[c.approvalStatus] }}>
-                  {c.approvalStatus?.replace('_', ' ')}
+                  {c.approvalStatus?.replace(/_/g, ' ')}
                 </span>
               </td>
             </tr>

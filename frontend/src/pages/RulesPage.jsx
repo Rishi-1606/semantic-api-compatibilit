@@ -8,26 +8,28 @@ import RuleRow from '../components/rules/RuleRow.jsx';
 import CreateRuleForm from '../components/rules/CreateRuleForm.jsx';
 import EmptyState from '../components/common/EmptyState.jsx';
 import ErrorBanner from '../components/common/ErrorBanner.jsx';
+import { PlusIcon, CloseIcon, CheckIcon, SearchIcon } from '../components/common/Icons.jsx';
 
 /**
  * RulesPage  /rules
- * Browse transformation rules for a report, approve or reject them.
- *
- * Supports ?reportId=<id> query param for direct linking from ReportDetailPage.
+ * Browse, filter, create, approve, and reject transformation rules for a report.
  */
 export default function RulesPage() {
   const [searchParams] = useSearchParams();
 
-  const [allReports,   setAllReports]   = useState([]);
-  const [selectedId,   setSelectedId]   = useState(searchParams.get('reportId') || '');
-  const [rules,        setRules]        = useState([]);
-  const [loading,      setLoading]      = useState(false);
+  const [allReports,     setAllReports]     = useState([]);
+  const [selectedId,     setSelectedId]     = useState(searchParams.get('reportId') || '');
+  const [rules,          setRules]          = useState([]);
+  const [statusFilter,   setStatusFilter]   = useState('ALL');
+  const [opFilter,       setOpFilter]       = useState('ALL');
+  const [searchText,     setSearchText]     = useState('');
+  const [loading,        setLoading]        = useState(false);
   const [reportsLoading, setReportsLoading] = useState(true);
-  const [error,        setError]        = useState(null);
-  const [autoBusy,     setAutoBusy]     = useState(false);
-  const [autoResult,   setAutoResult]   = useState(null);
-  const [showCreate,   setShowCreate]   = useState(false);
-  const [endpointPairs, setEndpointPairs] = useState([]);
+  const [error,          setError]          = useState(null);
+  const [autoBusy,       setAutoBusy]       = useState(false);
+  const [autoResult,     setAutoResult]     = useState(null);
+  const [showCreate,     setShowCreate]     = useState(false);
+  const [endpointPairs,  setEndpointPairs]  = useState([]);
 
   // -- Load all reports for the selector ------------------------
 
@@ -44,14 +46,18 @@ export default function RulesPage() {
             vReports.forEach(r => { reportMap[r.id] = r; });
           } catch { /* no reports */ }
         }));
-        setAllReports(Object.values(reportMap).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)));
+        const sorted = Object.values(reportMap).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+        setAllReports(sorted);
+        if (!searchParams.get('reportId') && sorted.length > 0) {
+          setSelectedId(String(sorted[0].id));
+        }
       } catch (err) {
         setError(err.message);
       } finally {
         setReportsLoading(false);
       }
     })();
-  }, []);
+  }, [searchParams]);
 
   // -- Load rules for selected report ---------------------------
 
@@ -123,7 +129,6 @@ export default function RulesPage() {
     try {
       const result = await autoApproveForReport(Number(selectedId));
       setAutoResult(result);
-      // Refresh rules list to reflect new statuses
       const data = await getRulesForReport(Number(selectedId));
       setRules(data);
     } catch (err) {
@@ -133,34 +138,58 @@ export default function RulesPage() {
     }
   };
 
-  // -- Stats -----------------------------------------------------
+  // -- Stats & filtering ----------------------------------------
 
   const counts = rules.reduce((acc, r) => {
     acc[r.ruleStatus] = (acc[r.ruleStatus] || 0) + 1;
     return acc;
   }, {});
 
+  const operations = [...new Set(rules.map(r => r.operation).filter(Boolean))];
+
+  const filteredRules = rules.filter(r => {
+    if (statusFilter !== 'ALL' && r.ruleStatus !== statusFilter) return false;
+    if (opFilter !== 'ALL' && r.operation !== opFilter) return false;
+    if (searchText.trim()) {
+      const q = searchText.trim().toLowerCase();
+      return (r.sourcePath || '').toLowerCase().includes(q)
+        || (r.targetPath || '').toLowerCase().includes(q)
+        || (r.sourcePaths || '').toLowerCase().includes(q)
+        || (r.targetPaths || '').toLowerCase().includes(q)
+        || (r.operation || '').toLowerCase().includes(q);
+    }
+    return true;
+  });
+
+  const formatLabel = (status) => status.charAt(0) + status.slice(1).toLowerCase();
+
   return (
     <div className="page">
       <PageHeader
         title="Transformation Rules"
-        subtitle="Review, approve, and reject generated transformation rules"
+        subtitle="Review, create, approve, and reject deterministic transformation rules"
       />
 
       {/* -- Report selector -- */}
       <div className="section">
-        <label htmlFor="report-selector" className="label">Select Report</label>
+        <label htmlFor="report-selector" className="label">Select Compatibility Report</label>
         <select
           id="report-selector"
           className="form-select"
           value={selectedId}
-          onChange={e => { setSelectedId(e.target.value); setRules([]); setAutoResult(null); }}
+          onChange={e => {
+            setSelectedId(e.target.value);
+            setRules([]);
+            setAutoResult(null);
+            setStatusFilter('ALL');
+            setOpFilter('ALL');
+          }}
           disabled={reportsLoading}
         >
           <option value="">— {reportsLoading ? 'Loading reports…' : 'Select a report'} —</option>
           {allReports.map(r => (
             <option key={r.id} value={r.id}>
-              #{r.id} · {r.sourceVersionName} ? {r.targetVersionName} ·{' '}
+              #{r.id} · {r.sourceVersionName} → {r.targetVersionName} ·{' '}
               {r.compatibilityStatus?.replace(/_/g, ' ')} · {new Date(r.createdAt).toLocaleDateString()}
             </option>
           ))}
@@ -171,15 +200,28 @@ export default function RulesPage() {
 
       {selectedId && (
         <>
-          {/* -- Stats + auto-approve -- */}
+          {/* -- Stats + filters + actions -- */}
           <div className="rules-toolbar">
-            <div className="rules-stats">
+            <div className="filter-pills">
+              <button
+                type="button"
+                className={`filter-pill${statusFilter === 'ALL' ? ' filter-pill--active' : ''}`}
+                onClick={() => setStatusFilter('ALL')}
+              >
+                All ({rules.length})
+              </button>
               {Object.entries(counts).map(([status, n]) => (
-                <span key={status} className={`rules-stat rules-stat--${status.toLowerCase()}`}>
-                  {n} {status}
-                </span>
+                <button
+                  type="button"
+                  key={status}
+                  className={`filter-pill rules-stat--${status.toLowerCase()}${statusFilter === status ? ' filter-pill--active' : ''}`}
+                  onClick={() => setStatusFilter(prev => prev === status ? 'ALL' : status)}
+                >
+                  {formatLabel(status)} ({n})
+                </button>
               ))}
             </div>
+
             <div className="form-actions">
               {endpointPairs.length > 0 && (
                 <button
@@ -187,7 +229,7 @@ export default function RulesPage() {
                   className="btn btn-secondary"
                   onClick={() => setShowCreate(s => !s)}
                 >
-                  {showCreate ? 'Cancel' : '+ Custom Rule'}
+                  {showCreate ? <><CloseIcon size={14} /> Cancel</> : <><PlusIcon size={14} /> Custom Rule</>}
                 </button>
               )}
               <button
@@ -196,10 +238,35 @@ export default function RulesPage() {
                 onClick={handleAutoApprove}
                 disabled={autoBusy || !selectedId || rules.length === 0}
               >
+                <CheckIcon size={14} />
                 {autoBusy ? 'Approving…' : 'Auto-Approve Eligible'}
               </button>
             </div>
           </div>
+
+          {rules.length > 0 && (
+            <div className="filter-bar rules-search-bar">
+              <div className="search-wrap">
+                <SearchIcon size={13} />
+                <input
+                  type="text"
+                  className="search-input"
+                  placeholder="Search source/target paths or operations…"
+                  value={searchText}
+                  onChange={e => setSearchText(e.target.value)}
+                />
+              </div>
+              <select
+                className="form-select form-select--sm"
+                value={opFilter}
+                onChange={e => setOpFilter(e.target.value)}
+                aria-label="Filter by operation"
+              >
+                <option value="ALL">All operations</option>
+                {operations.map(op => <option key={op} value={op}>{op}</option>)}
+              </select>
+            </div>
+          )}
 
           {showCreate && (
             <div className="section">
@@ -228,15 +295,22 @@ export default function RulesPage() {
           {loading ? (
             <p className="muted-text">Loading rules…</p>
           ) : rules.length === 0 ? (
-            <EmptyState icon="??" title="No rules for this report"
-              message="Generate rules from the Analysis ? Report page first." />
+            <EmptyState
+              title="No rules for this report"
+              message="Generate rules from the Analysis → Report page first."
+            />
+          ) : filteredRules.length === 0 ? (
+            <EmptyState
+              title="No matching rules"
+              message="Adjust the status, operation, or search filter above."
+            />
           ) : (
             <div className="section">
               <div className="table-wrap">
                 <table className="data-table" id="rules-table">
                   <thead>
                     <tr>
-                      <th>Mapping</th>
+                      <th>Mapping &amp; Parameters</th>
                       <th>Operation</th>
                       <th>Confidence</th>
                       <th>Status</th>
@@ -245,7 +319,7 @@ export default function RulesPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {rules.map(rule => (
+                    {filteredRules.map(rule => (
                       <RuleRow
                         key={rule.id}
                         rule={rule}

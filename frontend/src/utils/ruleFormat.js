@@ -30,8 +30,28 @@ export function formatRuleMapping(rule) {
   return {
     sourceLabel,
     targetLabel,
-    summary: `${sourceLabel} → ${targetLabel}`,
+    summary: `${sourceLabel} \u2192 ${targetLabel}`,
   };
+}
+
+export function formatRuleParameters(rule) {
+  if (!rule?.parameters || rule.parameters.trim() === '{}') return null;
+  try {
+    const p = JSON.parse(rule.parameters);
+    if (rule.operation === 'ENUM_MAPPING' && p.mappings) {
+      return Object.entries(p.mappings).map(([k, v]) => `${k} \u2192 ${v}`).join(', ');
+    }
+    if (rule.operation === 'TYPE_CONVERSION' && p.from && p.to) {
+      return `${p.from} \u2192 ${p.to}`;
+    }
+    if ((rule.operation === 'COMBINE' || rule.operation === 'SPLIT') && p.separator !== undefined) {
+      const sepDisplay = p.separator === ' ' ? 'space (" ")' : JSON.stringify(p.separator);
+      return `separator: ${sepDisplay}`;
+    }
+    return rule.parameters;
+  } catch {
+    return rule.parameters;
+  }
 }
 
 function setNestedSample(obj, dotPath, value) {

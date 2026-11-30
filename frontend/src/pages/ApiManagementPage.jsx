@@ -5,6 +5,7 @@ import ApiCard from '../components/apis/ApiCard.jsx';
 import RegisterApiForm from '../components/apis/RegisterApiForm.jsx';
 import EmptyState from '../components/common/EmptyState.jsx';
 import ErrorBanner from '../components/common/ErrorBanner.jsx';
+import { PlusIcon, CloseIcon } from '../components/common/Icons.jsx';
 
 /**
  * ApiManagementPage  /apis
@@ -35,14 +36,14 @@ export default function ApiManagementPage() {
     <div className="page">
       <PageHeader
         title="API Management"
-        subtitle="Register and manage API versions and endpoints"
+        subtitle="Register and manage APIs, versions, endpoints, and JSON schemas"
         actions={
           <button
             id="register-api-btn"
             className="btn btn-primary"
             onClick={() => setShowForm(f => !f)}
           >
-            {showForm ? '? Cancel' : '+ Register API'}
+            {showForm ? <><CloseIcon size={14} /> Cancel</> : <><PlusIcon size={14} /> Register API</>}
           </button>
         }
       />
@@ -58,8 +59,10 @@ export default function ApiManagementPage() {
       {loading ? (
         <p className="muted-text">Loading APIs…</p>
       ) : apis.length === 0 ? (
-        <EmptyState icon="??" title="No APIs registered yet"
-          message="Click 'Register API' to add your first API." />
+        <EmptyState
+          title="No APIs registered yet"
+          message="Click 'Register API' above to add your first API."
+        />
       ) : (
         <div className="section">
           <div className="cards-grid">

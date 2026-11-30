@@ -43,6 +43,7 @@ import { apiFetch } from './client.js';
 export function runSemanticAnalysis(sourceVersionId, targetVersionId) {
   return apiFetch('/api/compatibility/analyze', {
     method: 'POST',
+    timeoutMs: 90000,
     body: JSON.stringify({ sourceVersionId, targetVersionId }),
   });
 }
@@ -74,6 +75,7 @@ export function getSessionsForVersion(versionId) {
 export function runCompatibilityReport(matchSessionId) {
   return apiFetch('/api/reports/analyze', {
     method: 'POST',
+    timeoutMs: 30000,
     body: JSON.stringify({ matchSessionId }),
   });
 }

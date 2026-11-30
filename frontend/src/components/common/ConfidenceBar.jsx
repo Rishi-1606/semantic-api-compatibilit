@@ -3,9 +3,9 @@
  * Displays a confidence score as a colored horizontal bar + percentage text.
  *
  * Color thresholds (from spec § 7):
- *   >= 0.90  ? green  (auto-approve eligible)
- *   0.70–0.89 ? yellow (requires human review)
- *   < 0.70   ? red    (low confidence)
+ *   >= 0.90   → green  (auto-approve eligible)
+ *   0.70–0.89 → yellow (requires human review)
+ *   < 0.70    → red    (low confidence)
  *
  * @param {number} value  Score in [0, 1]
  */

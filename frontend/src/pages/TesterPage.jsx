@@ -7,15 +7,22 @@ import PageHeader from '../components/layout/PageHeader.jsx';
 import JsonBlock from '../components/common/JsonBlock.jsx';
 import ErrorBanner from '../components/common/ErrorBanner.jsx';
 import EmptyState from '../components/common/EmptyState.jsx';
-import { formatRuleMapping, buildSampleInputForRule } from '../utils/ruleFormat.js';
+import RuleStatusBadge from '../components/rules/RuleStatusBadge.jsx';
+import {
+  formatRuleMapping,
+  formatRuleParameters,
+  buildSampleInputForRule,
+} from '../utils/ruleFormat.js';
+import {
+  PlayIcon,
+  CheckCircleIcon,
+  AlertTriangleIcon,
+  FlaskIcon,
+} from '../components/common/Icons.jsx';
 
 /**
  * TesterPage  /tester
- * Developer tool to preview how a single transformation rule transforms sample JSON.
- * Calls POST /api/transform/test — no external API involved.
- *
- * This is a Phase 12 frontend preview facility. The Phase 10 Node.js gateway
- * remains the authoritative runtime transformation engine.
+ * Developer tool to preview how a single approved transformation rule transforms sample JSON.
  */
 export default function TesterPage() {
   const [allRules,   setAllRules]   = useState([]);
@@ -25,8 +32,6 @@ export default function TesterPage() {
   const [busy,       setBusy]       = useState(false);
   const [error,      setError]      = useState(null);
   const [loading,    setLoading]    = useState(true);
-
-  // -- Load all rules (from all reports) ------------------------
 
   useEffect(() => {
     (async () => {
@@ -48,8 +53,7 @@ export default function TesterPage() {
             rules.push(...ruleList);
           } catch { /* no rules */ }
         }));
-        // Deduplicate: keep only APPROVED rules, one per unique mapping+operation
-        // (highest confidence wins when there are duplicates across multiple reports)
+
         const approvedOnly = rules.filter(r => r.ruleStatus === 'APPROVED');
         const bestByKey = new Map();
         approvedOnly.forEach(r => {
@@ -86,19 +90,30 @@ export default function TesterPage() {
     }
   };
 
+  const handleFormatInput = () => {
+    try {
+      const parsed = JSON.parse(inputJson);
+      setInputJson(JSON.stringify(parsed, null, 2));
+      setError(null);
+    } catch (err) {
+      setError(`Invalid JSON: ${err.message}`);
+    }
+  };
+
   const selectedRule = allRules.find(r => String(r.id) === String(selectedId));
+  const selectedParams = selectedRule ? formatRuleParameters(selectedRule) : null;
 
   return (
     <div className="page">
       <PageHeader
         title="Transformation Tester"
-        subtitle="Preview how a rule transforms sample JSON (no external API call)"
+        subtitle="Preview how an approved rule transforms sample JSON (no external API call)"
       />
 
       <div className="section">
         <p className="muted-text">
-          This tool applies a single rule's operation in-process and shows the result.
-          For end-to-end runtime testing, use the{' '}
+          Applies a single approved rule in-process and shows the transformed output.
+          For end-to-end runtime proxying across all approved rules, send requests to the{' '}
           <a href="http://localhost:3001" target="_blank" rel="noreferrer" className="link">
             Node.js Gateway (port 3001)
           </a>.
@@ -109,7 +124,7 @@ export default function TesterPage() {
         {/* -- Left panel -- */}
         <div className="tester-panel">
           <div className="form-field">
-            <label htmlFor="rule-selector" className="label">Select Rule</label>
+            <label htmlFor="rule-selector" className="label">Select Approved Rule ({allRules.length})</label>
             <select
               id="rule-selector"
               className="form-select"
@@ -128,15 +143,25 @@ export default function TesterPage() {
 
           {selectedRule && (
             <div className="rule-preview-info">
-              <span className="label">Mapping:</span> {formatRuleMapping(selectedRule).summary} &nbsp;
-              <span className="label">Operation:</span> {selectedRule.operation} &nbsp;
-              <span className="label">Confidence:</span> {Math.round(selectedRule.confidence * 100)}% &nbsp;
-              <span className="label">Status:</span> {selectedRule.ruleStatus}
+              <div className="rule-preview-top">
+                <span className="op-chip">{selectedRule.operation}</span>
+                <code className="rule-path">{formatRuleMapping(selectedRule).summary}</code>
+                <RuleStatusBadge status={selectedRule.ruleStatus} />
+                <span className="rule-preview-conf">{Math.round(selectedRule.confidence * 100)}%</span>
+              </div>
+              {selectedParams && (
+                <div className="rule-param-hint">Parameters: {selectedParams}</div>
+              )}
             </div>
           )}
 
           <div className="form-field">
-            <label htmlFor="input-json" className="label">Input JSON</label>
+            <div className="json-block-header">
+              <label htmlFor="input-json" className="label">Input JSON</label>
+              <button type="button" className="copy-btn" onClick={handleFormatInput}>
+                Format JSON
+              </button>
+            </div>
             <textarea
               id="input-json"
               className="form-textarea form-textarea--mono form-textarea--lg"
@@ -157,6 +182,7 @@ export default function TesterPage() {
               className="btn btn-primary"
               disabled={busy || !selectedId}
             >
+              <PlayIcon size={14} />
               {busy ? 'Running…' : 'Run Test'}
             </button>
             {selectedRule && (
@@ -175,12 +201,17 @@ export default function TesterPage() {
         {/* -- Right panel -- */}
         <div className="tester-panel">
           {!result ? (
-            <EmptyState icon="??" title="Output will appear here"
-              message="Select a rule, provide input JSON, and click Run Test." />
+            <EmptyState
+              icon={<FlaskIcon size={34} />}
+              title="Output will appear here"
+              message="Select an approved rule, provide input JSON, and click Run Test."
+            />
           ) : (
             <>
               <div className={`tester-result-header ${result.success ? 'result-success' : 'result-failure'}`}>
-                {result.success ? '? Transformation Succeeded' : '?? Transformation Note'}
+                {result.success
+                  ? <><CheckCircleIcon size={16} /> Transformation Succeeded</>
+                  : <><AlertTriangleIcon size={16} /> Transformation Note</>}
               </div>
               {result.errorMessage && (
                 <div className="tester-error-msg">{result.errorMessage}</div>
